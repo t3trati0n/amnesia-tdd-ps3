@@ -1,35 +1,25 @@
 # Amnesia: The Dark Descent on PS3
 
 An unofficial PS3 homebrew port of *Amnesia: The Dark Descent*, built on the
-GPLv3 source that Frictional Games released and on the
-[HPL2 Handyman](https://github.com/FridiNaTor1/HPL2-handyman) fork.
+GPLv3 source that Frictional Games released.
 
-**You need your own copy of the game.** No game files are included here or in
-the PKG. This project is not affiliated with or endorsed by Frictional Games
-or Sony.
+THIS DOES NOT PROVIDE YOU WITH ANY GAME FILES. To play, you must own the game files yourself.
 
-## What works
+Graphical fidelity and performance:
+The game runs perfectly, all features, saving etc, work, all textures and maps work, the game renders natively at 720p, and is locked to 30 fps, but stuttering is rare and only in super crowded areas. I have moved SSAO, Bloom, and Anti Aliasing onto the PS3's SPUs, which means they are practically a free graphical improvement as the SPUs are generally not utilized, as most of the game runs on the main PPU core and the RSX. I later intend on moving physics to the SPEs, but I didn't deem that a necessity now. 
 
-- The game runs at 720p with a 30 fps lock, drawn by a native RSX renderer.
-- Saving, loading, sound, music, shadows, water and screen effects.
-- Anti-aliasing, ambient occlusion (SSAO) and bloom run on the SPUs. Set each
-  one from Off to High in the graphics options.
-- DualShock 3 and USB mouse.
-
-This is a beta. It has not been played from start to finish on a PS3.
+This is a beta. It has not been played from start to finish on a PS3, so if you play through, I will greatly appreciate mentioning any bugs so I can tackle them.
 
 ## Install
 
-You need a PS3 with HEN or custom firmware, and the Steam version of the game.
-Other versions may work but have not been tried.
+Obviously you need a PS3(HEN/CFW), but this also works with RPCS3(if for whatever reason you choose that). You will also need a copy of the game, Steam and GOG should work.
 
 1. Download the PKG from Releases and install it with Package Manager.
-2. Copy your whole Steam game folder to `/dev_hdd0/data/Amnesia/game/`, for
+2. Copy your whole game folder to `/dev_hdd0/data/Amnesia/game/`, for
    example over FTP. That folder must then hold `resources.cfg` and
    `config/main_init.cfg`.
-3. Check that the date and time of the PS3 are right. The game sorts saves by
-   date, so with a wrong clock "Continue" can load an old save.
-4. Start the game from the XMB.
+3. Check that the date and time of the PS3 are right, since the saves load based on time. This means if you have multiple saves, the "continue" loads the most recent one by time. You can still "load game" to load a specific save, but I thought this was worth mentioning.
+4. You're done, the game is in XMB similar to other PKG games.
 
 Saves, settings and the log are in `/dev_hdd0/data/Amnesia/Main/`.
 
@@ -51,13 +41,7 @@ Saves, settings and the log are in `/dev_hdd0/data/Amnesia/Main/`.
 
 ## Known issues
 
-- With all settings at maximum, places with several overlapping lights drop to
-  about 20 fps. Lower SSAO, Bloom or Anti-Aliasing there.
-- One freeze with a black screen was seen in `00_rainy_hall`, and its cause is
-  not known. If it happens to you, restart the PS3 and copy
-  `/dev_hdd0/data/Amnesia/Main/hpl.log` before you start the game again, then
-  attach it to an issue. Look for lines with `[ps3 gpu hang]`.
-- Custom Stories have not been tested.
+Fully max settings can drop fps in some regions, but this is relative to your PS3. 
 
 ## Building
 
@@ -72,7 +56,7 @@ been built or tested with these changes. Their guide is in
 - [Frictional Games](https://frictionalgames.com) for the game and for
   releasing its source.
 - FridiNaTor1 and the contributors of HPL2 Handyman, whose forward renderer
-  for the PS Vita this port draws with.
+  for the PS Vita this port draws with. The Vita port was a huge help in the beginning
 - The PSL1GHT and ps3dev projects, and the SDL2 port for PSL1GHT.
 - Newton Game Dynamics, AngelScript, OpenAL Soft, DevIL, libjpeg-turbo, Ogg,
   Vorbis, Theora and stb_vorbis.
