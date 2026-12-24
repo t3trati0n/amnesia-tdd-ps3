@@ -1,0 +1,15 @@
+// GUI and immediate-mode vertex program (replaces GL fixed function).
+// uWvp is uploaded like every other matrix: register i holds column i of
+// the HPL (row-major) matrix, so the row-vector multiply below is P*MV*v.
+void main(float4 aPosition : POSITION,
+          float4 aColor : COLOR0,
+          float4 aTexCoord0 : TEXCOORD0,
+          uniform float4x4 uWvp,
+          out float4 oPosition : POSITION,
+          out float4 oColor : COLOR0,
+          out float4 oTexCoord0 : TEXCOORD0)
+{
+	oPosition = mul(aPosition, uWvp);
+	oColor = aColor;
+	oTexCoord0 = aTexCoord0;
+}

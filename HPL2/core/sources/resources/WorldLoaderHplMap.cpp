@@ -18,6 +18,9 @@
  */
 
 #include "resources/WorldLoaderHplMap.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "system/String.h"
 #include "system/LowLevelSystem.h"
@@ -55,6 +58,11 @@
 #include "graphics/LowLevelGraphics.h"
 #include "graphics/VertexBuffer.h"
 #include "graphics/MeshCreator.h"
+#if defined(HPL2_PS3)
+#include <sys/stat.h>
+#include "graphics/Material.h"
+#include "graphics/MaterialType.h"
+#endif
 
 #if defined(HPL2_VITA)
 #include "graphics/Material.h"
@@ -1210,6 +1218,9 @@ namespace hpl {
 		mlCombineBodyTimeTotal=0;
 		
 		
+#if defined(HPL2_PS3)
+		PS3LogLoadTimes();
+#endif
 		if(gbLogTiming) Log(" -------- Loading map '%s' ---------\n", cString::To8Char(cString::GetFileNameW(asFile)).c_str());
 
 		///////////////////////
@@ -1297,6 +1308,13 @@ namespace hpl {
 			LoadStaticObjects(pXmlContents);
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("  Static Objects: %d ms\n", lDeltaTime);
+#if defined(HPL2_PS3)
+			PS3LogLoadTimes();
+			// Now, as the merge by light and the upload change the meshes.
+			// The meshes the map was put together from.
+			if(PS3MainMemoryLow()) mpResources->GetMeshManager()->DestroyUnused(0);
+			PS3SaveMapCache(asFile);
+#endif
 		}
 		
 		
@@ -1308,6 +1326,9 @@ namespace hpl {
 			LoadEntities(pXmlContents);
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("  Entities: %d ms\n", lDeltaTime);
+#if defined(HPL2_PS3)
+			PS3LogLoadTimes();
+#endif
 		}
 
 #if defined(HPL2_VITA)
@@ -1319,6 +1340,12 @@ namespace hpl {
 		pDoc = NULL;
 #endif
 			
+#if defined(HPL2_PS3)
+		//////////////////////////////
+		// Join more map geometry now that the lights are known
+		PS3MergeStaticMeshesByLight();
+#endif
+
 		//////////////////////////////
 		// Compile
 		lStartTime = cPlatform::GetApplicationTime();
@@ -2037,6 +2064,10 @@ namespace hpl {
 
 	void cWorldLoaderHplMap::LoadCacheFile(const tWString& asFile)
 	{
+#if defined(HPL2_PS3)
+		mbLoadedCache = PS3LoadMapCache(asFile);
+		return;
+#endif
 #if (defined(__PPC__) || defined(__ppc__))
 		return;
 #endif
@@ -2841,6 +2872,55 @@ namespace hpl {
 	}
 #endif
 
+#if defined(HPL2_PS3)
+	static const float kPs3StaticLightingCellSize = 5.0f;
+	// Floors/ceilings are split finer than combined meshes: a plane tile only
+	// gets four lights, and on a 5 m tile those were often lights touching a
+	// corner, leaving hard-edged dark patches on hardware.
+	static const float kPs3PlaneTileSize = 2.5f;
+
+	static void PS3AssignStaticLightingCell(cHplMapStaticUserData *apUserData,
+		const cVector3f& vCenter)
+	{
+		const float fCoords[3] = { vCenter.x, vCenter.y, vCenter.z };
+		int lCells[3];
+		for(int i = 0; i < 3; ++i)
+		{
+			const double scaled = static_cast<double>(fCoords[i]) /
+				static_cast<double>(kPs3StaticLightingCellSize);
+			if(!(scaled >= -1.0e9 && scaled <= 1.0e9)) return;
+			lCells[i] = static_cast<int>(std::floor(scaled));
+		}
+		apUserData->mbPs3LightingCellValid = true;
+		apUserData->mlPs3LightingCellX = lCells[0];
+		apUserData->mlPs3LightingCellY = lCells[1];
+		apUserData->mlPs3LightingCellZ = lCells[2];
+	}
+
+	static bool PS3StaticLightingCellsMatch(const cHplMapStaticUserData *apA,
+		const cHplMapStaticUserData *apB)
+	{
+		if(apA->mbPs3LightingCellValid != apB->mbPs3LightingCellValid)
+			return false;
+		if(!apA->mbPs3LightingCellValid) return true;
+		return apA->mlPs3LightingCellX == apB->mlPs3LightingCellX &&
+			apA->mlPs3LightingCellY == apB->mlPs3LightingCellY &&
+			apA->mlPs3LightingCellZ == apB->mlPs3LightingCellZ;
+	}
+
+	static bool PS3StaticLightingCellLess(const cHplMapStaticUserData *apA,
+		const cHplMapStaticUserData *apB)
+	{
+		if(apA->mbPs3LightingCellValid != apB->mbPs3LightingCellValid)
+			return apA->mbPs3LightingCellValid;
+		if(apA->mlPs3LightingCellX != apB->mlPs3LightingCellX)
+			return apA->mlPs3LightingCellX < apB->mlPs3LightingCellX;
+		if(apA->mlPs3LightingCellY != apB->mlPs3LightingCellY)
+			return apA->mlPs3LightingCellY < apB->mlPs3LightingCellY;
+		return apA->mlPs3LightingCellZ < apB->mlPs3LightingCellZ;
+	}
+#endif
+
 	//-----------------------------------------------------------------------
 
 	static bool SortStaticSubMeshesForMeshes(iRenderable* apObjectDataA, iRenderable* apObjectDataB)
@@ -2857,6 +2937,19 @@ namespace hpl {
 		{
 			return apObjectDataA->GetMaterial() < apObjectDataB->GetMaterial();
 		}
+
+#if defined(HPL2_PS3)
+		{
+			const cHplMapStaticUserData* pCellA =
+				static_cast<const cHplMapStaticUserData*>(
+					static_cast<cSubMeshEntity*>(apObjectDataA)->GetUserData());
+			const cHplMapStaticUserData* pCellB =
+				static_cast<const cHplMapStaticUserData*>(
+					static_cast<cSubMeshEntity*>(apObjectDataB)->GetUserData());
+			if(PS3StaticLightingCellLess(pCellA, pCellB)) return true;
+			if(PS3StaticLightingCellLess(pCellB, pCellA)) return false;
+		}
+#endif
 
 #if defined(HPL2_VITA)
 		const cHplMapStaticUserData* pUserDataA =
@@ -3148,6 +3241,12 @@ namespace hpl {
 					!VitaStaticLightingBatchExtentFits(vMeshObjects,
 						lFirstInSequence, static_cast<int>(i) + 1) ||
 #endif
+#if defined(HPL2_PS3)
+					!PS3StaticLightingCellsMatch(
+						(cHplMapStaticUserData*)static_cast<cSubMeshEntity*>(
+							pMeshObject)->GetUserData(),
+						pNextObjectUserData) ||
+#endif
 					pNextObjectUserData->mbCombine == false)
 				{
 					CombineObjectsAndCreateMeshEntity(vMeshObjects, lFirstInSequence, (int) i);
@@ -3175,6 +3274,12 @@ namespace hpl {
 		int lIndexCount =0;
 		lStartTime = cPlatform::GetApplicationTime();
 		if(gbLog) Log(" Check for body combination sequences!\n");
+#if defined(HPL2_PS3)
+		// The biggest maps have over 300000 triangles to collide with, and the
+		// source meshes are all still here. The finished meshes can wait in
+		// video memory.
+		if(PS3MainMemoryLow()) PS3MoveStaticMeshesToVideoMemory();
+#endif
 		lFirstInSequence = 0;
 		for(size_t i=0; i< vPhysicsObjects.size(); ++i)
 		{
@@ -3405,6 +3510,619 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
+
+#if defined(HPL2_PS3)
+	//-----------------------------------------------------------------------
+
+	// Second merge of the map geometry, run once the lights exist. The first
+	// one only joins meshes inside a 5 m cell, because the renderer lights each
+	// draw with at most four lights. Here neighbouring meshes with the same
+	// material are joined further whenever the joined box is still reached by
+	// so few lights that every one of them is used, so the lighting is the same.
+	static const float kPs3MergeMaxExtent = 20.0f;
+	static const int kPs3MergeMaxVertices = 60000;
+	// One of the four slots stays free for the player's lantern.
+	static const int kPs3MergeFreeLights = 3;
+	// Every light costs GPU time on every pixel of the draw, also where it
+	// does not reach, so by default joining may not add lights to either mesh.
+	// (mergelights.cfg: how many lights it may add.)
+	static int glPs3MergeAddLights = 0;
+	static const int kPs3MergeMaxLights = 4;
+
+	struct cPs3MergeLight
+	{
+		bool mbBox;
+		bool mbSpot;
+		cVector3f mvPos;
+		float mfRadius;
+		cVector3f mvMin, mvMax;
+	};
+
+	struct cPs3MergeItem
+	{
+		std::vector<cMeshEntity*> mvEntities;
+		cVector3f mvMin, mvMax;
+		int mlVertices;
+		int mlLocalLights;
+		std::vector<unsigned short> mvLights;
+	};
+
+	static void PS3MergeFindLights(const std::vector<cPs3MergeLight>& avLights,
+		cPs3MergeItem& aItem)
+	{
+		aItem.mvLights.clear();
+		aItem.mlLocalLights = 0;
+		for(size_t i = 0; i < avLights.size(); ++i)
+		{
+			const cPs3MergeLight& light = avLights[i];
+			if(light.mbBox)
+			{
+				if(light.mvMax.x < aItem.mvMin.x || light.mvMin.x > aItem.mvMax.x ||
+					light.mvMax.y < aItem.mvMin.y || light.mvMin.y > aItem.mvMax.y ||
+					light.mvMax.z < aItem.mvMin.z || light.mvMin.z > aItem.mvMax.z)
+					continue;
+			}
+			else
+			{
+				float fDistSqr = 0;
+				for(int k = 0; k < 3; ++k)
+				{
+					const float fPos = light.mvPos.v[k];
+					const float fDelta = fPos < aItem.mvMin.v[k] ? aItem.mvMin.v[k] - fPos :
+						(fPos > aItem.mvMax.v[k] ? fPos - aItem.mvMax.v[k] : 0.0f);
+					fDistSqr += fDelta * fDelta;
+				}
+				if(fDistSqr > light.mfRadius * light.mfRadius) continue;
+				if(light.mbSpot &&
+					(light.mvMax.x < aItem.mvMin.x || light.mvMin.x > aItem.mvMax.x ||
+					light.mvMax.y < aItem.mvMin.y || light.mvMin.y > aItem.mvMax.y ||
+					light.mvMax.z < aItem.mvMin.z || light.mvMin.z > aItem.mvMax.z))
+					continue;
+				++aItem.mlLocalLights;
+			}
+			aItem.mvLights.push_back((unsigned short)i);
+		}
+	}
+
+	// Box lights add a flat ambient to the whole draw, so their set must match.
+	static bool PS3MergeSameBoxLights(const std::vector<cPs3MergeLight>& avLights,
+		const cPs3MergeItem& aA, const cPs3MergeItem& aB)
+	{
+		size_t a = 0, b = 0;
+		for(;;)
+		{
+			while(a < aA.mvLights.size() && !avLights[aA.mvLights[a]].mbBox) ++a;
+			while(b < aB.mvLights.size() && !avLights[aB.mvLights[b]].mbBox) ++b;
+			if(a == aA.mvLights.size() || b == aB.mvLights.size())
+				return a == aA.mvLights.size() && b == aB.mvLights.size();
+			if(aA.mvLights[a++] != aB.mvLights[b++]) return false;
+		}
+	}
+
+	// Returns the size of the joined box, or a negative number if not allowed.
+	static float PS3MergeCost(const std::vector<cPs3MergeLight>& avLights,
+		const cPs3MergeItem& aA, const cPs3MergeItem& aB, cPs3MergeItem& aOut)
+	{
+		if(aA.mlVertices + aB.mlVertices > kPs3MergeMaxVertices) return -1;
+		float fSizeSqr = 0;
+		for(int k = 0; k < 3; ++k)
+		{
+			aOut.mvMin.v[k] = std::min(aA.mvMin.v[k], aB.mvMin.v[k]);
+			aOut.mvMax.v[k] = std::max(aA.mvMax.v[k], aB.mvMax.v[k]);
+			const float fSize = aOut.mvMax.v[k] - aOut.mvMin.v[k];
+			if(fSize > kPs3MergeMaxExtent) return -1;
+			fSizeSqr += fSize * fSize;
+		}
+		PS3MergeFindLights(avLights, aOut);
+		if(aOut.mlLocalLights > kPs3MergeMaxLights) return -1;
+		if(aOut.mlLocalLights > std::min(aA.mlLocalLights, aB.mlLocalLights) + glPs3MergeAddLights) return -1;
+		if(aOut.mlLocalLights > kPs3MergeFreeLights &&
+			(aOut.mvLights != aA.mvLights || aOut.mvLights != aB.mvLights)) return -1;
+		if(!PS3MergeSameBoxLights(avLights, aOut, aA) ||
+			!PS3MergeSameBoxLights(avLights, aOut, aB)) return -1;
+		return fSizeSqr;
+	}
+
+	// The finished static geometry and physics of a map, as this machine keeps
+	// them in memory. Making them again takes about half of the loading time.
+	// Main/mapcache can be deleted at any time.
+	static const uint32_t kPs3MapCacheMagic = 0x4d504333; // MPC3
+	static const uint32_t kPs3MapCacheVersion = 1;
+	static const uint32_t kPs3MapCacheLimit = 32 * 1024 * 1024;
+
+	struct cPs3MapCacheHeader
+	{
+		uint32_t mlMagic, mlVersion;
+		uint64_t mlMapBytes, mlMapTime, mlPathHash;
+		uint32_t mlFlags, mlFileBytes;
+		uint32_t mlMeshBodies, mlShapeBodies, mlMeshes, mlPad;
+	};
+
+	static bool PS3MapCacheHeader(const tString& asFile, uint32_t alFlags,
+		cPs3MapCacheHeader& aHeader, char* apPath, size_t alPathSize)
+	{
+		if(PS3ConfigNumber("nomapcache.cfg", 0) != 0) return false;
+		struct stat info;
+		if(stat(asFile.c_str(), &info) != 0) return false;
+		memset(&aHeader, 0, sizeof(aHeader));
+		aHeader.mlMagic = kPs3MapCacheMagic;
+		aHeader.mlVersion = kPs3MapCacheVersion;
+		aHeader.mlMapBytes = info.st_size;
+		aHeader.mlMapTime = info.st_mtime;
+		aHeader.mlFlags = alFlags;
+		uint64_t lHash = 1469598103934665603ull;
+		for(size_t i = 0; i < asFile.size(); ++i)
+			lHash = (lHash ^ (unsigned char)asFile[i]) * 1099511628211ull;
+		aHeader.mlPathHash = lHash;
+		snprintf(apPath, alPathSize, "/dev_hdd0/data/Amnesia/Main/mapcache/%08x%08x_%x.bin",
+			(unsigned)(lHash >> 32), (unsigned)lHash, (unsigned)alFlags);
+		return true;
+	}
+
+	struct cPs3CacheFile
+	{
+		FILE *mpFile;
+		bool mbOk;
+		cPs3CacheFile(const char* apPath, const char* apMode) : mpFile(fopen(apPath, apMode)), mbOk(mpFile != NULL)
+		{
+			if(mpFile) setvbuf(mpFile, NULL, _IOFBF, 256 * 1024);
+		}
+		~cPs3CacheFile() { Close(); }
+		bool Close()
+		{
+			if(mpFile && fclose(mpFile) != 0) mbOk = false;
+			mpFile = NULL;
+			return mbOk;
+		}
+		void Read(void* apData, size_t alSize)
+		{
+			if(mbOk && alSize) mbOk = fread(apData, 1, alSize, mpFile) == alSize;
+			if(mbOk == false) memset(apData, 0, alSize);
+		}
+		void Write(const void* apData, size_t alSize)
+		{
+			if(mbOk && alSize) mbOk = fwrite(apData, 1, alSize, mpFile) == alSize;
+		}
+		uint32_t ReadInt() { uint32_t l; Read(&l, 4); return l; }
+		void WriteInt(uint32_t alX) { Write(&alX, 4); }
+		tString ReadString()
+		{
+			const uint32_t lSize = ReadInt();
+			if(lSize > 4096) mbOk = false;
+			tString sText(mbOk ? lSize : 0, ' ');
+			if(sText.empty() == false) Read(&sText[0], sText.size());
+			return sText;
+		}
+		void WriteString(const tString& asText)
+		{
+			WriteInt((uint32_t)asText.size());
+			Write(asText.data(), asText.size());
+		}
+	};
+
+	static const struct { eVertexBufferElement mType; int mlElements; } gvPs3CacheArrays[] =
+	{
+		{eVertexBufferElement_Position, 4}, {eVertexBufferElement_Normal, 3},
+		{eVertexBufferElement_Color0, 4}, {eVertexBufferElement_Texture0, 3},
+		{eVertexBufferElement_Texture1Tangent, 4}
+	};
+	static const int kPs3CacheArrays = 5;
+
+	void cWorldLoaderHplMap::PS3MoveStaticMeshesToVideoMemory()
+	{
+		for(tMeshEntityListIt it = mlstStaticMeshEntities.begin(); it != mlstStaticMeshEntities.end(); ++it)
+			for(int i = 0; i < (*it)->GetSubMeshEntityNum(); ++i)
+			{
+				iVertexBuffer *pVtx = (*it)->GetSubMeshEntity(i)->GetSubMesh()->GetVertexBuffer();
+				if(pVtx) PS3MoveToVideoMemory(pVtx);
+			}
+	}
+
+	void cWorldLoaderHplMap::PS3SaveMapCache(const tWString& asFile)
+	{
+		cPs3MapCacheHeader header;
+		char sPath[256];
+		if(PS3MapCacheHeader(cString::To8Char(asFile), mlCurrentFlags, header, sPath, sizeof(sPath)) == false) return;
+		header.mlMeshBodies = mlstStaticMeshBodies.size();
+		header.mlShapeBodies = mlstStaticShapeBodies.size();
+		header.mlMeshes = mlstStaticMeshEntities.size();
+		const unsigned long lStartTime = cPlatform::GetApplicationTime();
+		mkdir("/dev_hdd0/data/Amnesia/Main/mapcache", 0777);
+		const char* sTemp = "/dev_hdd0/data/Amnesia/Main/mapcache/new.tmp";
+		{
+			int lStep = 0;
+			cPs3CacheFile file(sTemp, "wb");
+			file.Write(&header, sizeof(header));
+			for(tPhysicsBodyListIt it = mlstStaticMeshBodies.begin(); file.mbOk && it != mlstStaticMeshBodies.end(); ++it)
+			{
+				iPhysicsBody *pBody = *it;
+				PS3Progress("map cache, mesh body", ++lStep);
+				file.WriteString(pBody->GetName());
+				file.WriteString(pBody->GetMaterial() ? pBody->GetMaterial()->GetName() : "");
+				file.WriteInt((pBody->GetBlocksLight() ? 1 : 0) | (pBody->GetCollide() ? 2 : 0));
+				cBinaryBuffer buffer;
+				if(!mpCurrentPhysicsWorld->SaveMeshShapeToBuffer(pBody->GetShape(), &buffer, kPs3MapCacheLimit))
+				{
+					file.mbOk = false;
+					break;
+				}
+				file.WriteInt((uint32_t)buffer.GetSize());
+				file.Write(buffer.GetDataPointer(), buffer.GetSize());
+			}
+			for(tHplMapShapeBodyListIt it = mlstStaticShapeBodies.begin(); file.mbOk && it != mlstStaticShapeBodies.end(); ++it)
+			{
+				cHplMapShapeBody *pShapeBody = *it;
+				PS3Progress("map cache, shape body", ++lStep);
+				file.WriteString(pShapeBody->msMaterial);
+				file.Write(pShapeBody->m_mtxTransform.v, sizeof(float) * 16);
+				file.WriteInt((pShapeBody->mbCharCollider ? 1 : 0) | (pShapeBody->mbBlocksLight ? 2 : 0));
+				file.WriteInt((uint32_t)pShapeBody->mvColliders.size());
+				for(size_t i = 0; i < pShapeBody->mvColliders.size(); ++i)
+				{
+					cHplMapShape *pShape = pShapeBody->mvColliders[i];
+					file.WriteInt((uint32_t)pShape->mType);
+					file.Write(pShape->mvSize.v, sizeof(float) * 3);
+					file.Write(pShape->m_mtxOffset.v, sizeof(float) * 16);
+				}
+			}
+			const bool bLow = PS3MainMemoryLow();
+			for(tMeshEntityListIt it = mlstStaticMeshEntities.begin(); file.mbOk && it != mlstStaticMeshEntities.end(); ++it)
+			{
+				cMeshEntity *pEntity = *it;
+				cSubMeshEntity *pSub = pEntity->GetSubMeshEntityNum() == 1 ? pEntity->GetSubMeshEntity(0) : NULL;
+				iVertexBuffer *pVtx = pSub ? pSub->GetSubMesh()->GetVertexBuffer() : NULL;
+				file.mbOk = pVtx != NULL;
+				PS3Progress("map cache, mesh: reading", ++lStep);
+				const bool bMoved = pVtx && PS3OnlyInVideoMemory(pVtx);
+				for(int k = 0; k < kPs3CacheArrays && file.mbOk; ++k)
+					file.mbOk = pVtx->GetFloatArray(gvPs3CacheArrays[k].mType) != NULL &&
+						pVtx->GetElementNum(gvPs3CacheArrays[k].mType) == gvPs3CacheArrays[k].mlElements;
+				if(file.mbOk == false) break;
+				PS3Progress("map cache, mesh: writing", lStep);
+				file.WriteString(pEntity->GetName());
+				file.WriteString(pSub->GetSubMesh()->GetMaterialName());
+				file.WriteInt(pSub->GetRenderFlagBit(eRenderableFlag_ShadowCaster) ? 1 : 0);
+				file.WriteInt(pVtx->GetVertexNum());
+				file.WriteInt(pVtx->GetIndexNum());
+				for(int k = 0; k < kPs3CacheArrays; ++k)
+					file.Write(pVtx->GetFloatArray(gvPs3CacheArrays[k].mType),
+						sizeof(float) * pVtx->GetVertexNum() * gvPs3CacheArrays[k].mlElements);
+				file.Write(pVtx->GetIndices(), sizeof(unsigned int) * pVtx->GetIndexNum());
+				PS3Progress("map cache, mesh: moving", lStep);
+				if(bLow || bMoved) PS3MoveToVideoMemory(pVtx);
+			}
+			PS3Progress("map cache, closing", lStep);
+			// The size goes in last, so an unfinished file is never used.
+			header.mlFileBytes = file.mbOk ? (uint32_t)ftell(file.mpFile) : 0;
+			if(file.mbOk) file.mbOk = fseek(file.mpFile, 0, SEEK_SET) == 0;
+			file.Write(&header, sizeof(header));
+			if(file.Close() == false)
+			{
+				remove(sTemp);
+				Warning("Could not keep the finished map '%s'\n", cString::To8Char(asFile).c_str());
+				return;
+			}
+		}
+		remove(sPath);
+		if(rename(sTemp, sPath) != 0) return;
+		Log("  Kept the finished map: %u KiB, %d ms\n", (unsigned)(header.mlFileBytes / 1024),
+			(int)(cPlatform::GetApplicationTime() - lStartTime));
+	}
+
+	bool cWorldLoaderHplMap::PS3LoadMapCache(const tWString& asFile)
+	{
+		cPs3MapCacheHeader wanted, header;
+		char sPath[256];
+		struct stat info;
+		if(PS3MapCacheHeader(cString::To8Char(asFile), mlCurrentFlags, wanted, sPath, sizeof(sPath)) == false ||
+			stat(sPath, &info) != 0) return false;
+		const unsigned long lStartTime = cPlatform::GetApplicationTime();
+		cPs3CacheFile file(sPath, "rb");
+		file.Read(&header, sizeof(header));
+		if(file.mbOk == false || header.mlMagic != wanted.mlMagic || header.mlVersion != wanted.mlVersion ||
+			header.mlMapBytes != wanted.mlMapBytes || header.mlMapTime != wanted.mlMapTime ||
+			header.mlPathHash != wanted.mlPathHash || header.mlFlags != wanted.mlFlags ||
+			header.mlFileBytes != (uint32_t)info.st_size) return false;
+
+		for(uint32_t i = 0; file.mbOk && i < header.mlMeshBodies; ++i)
+		{
+			const tString sName = file.ReadString();
+			const tString sMaterial = file.ReadString();
+			const uint32_t lFlags = file.ReadInt();
+			const uint32_t lSize = file.ReadInt();
+			if(lSize > kPs3MapCacheLimit) file.mbOk = false;
+			if(file.mbOk == false) break;
+			cBinaryBuffer buffer;
+			std::vector<char> vData(lSize);
+			file.Read(&vData[0], lSize);
+			if(file.mbOk == false) break;
+			buffer.AddCharArray(&vData[0], lSize);
+			std::vector<char>().swap(vData);
+			buffer.SetPos(0);
+			iCollideShape *pShape = mpCurrentPhysicsWorld->LoadMeshShapeFromBuffer(&buffer);
+			iPhysicsBody *pBody = mpCurrentPhysicsWorld->CreateBody(sName, pShape);
+			pBody->SetMass(0);
+			if(sMaterial != "") pBody->SetMaterial(mpCurrentPhysicsWorld->GetMaterialFromName(sMaterial));
+			pBody->SetBlocksLight((lFlags & 1) != 0);
+			pBody->SetCollide((lFlags & 2) != 0);
+			++mlStaticMeshBodiesCreated;
+		}
+		const unsigned long lBodyTime = cPlatform::GetApplicationTime();
+		for(uint32_t i = 0; file.mbOk && i < header.mlShapeBodies; ++i)
+		{
+			cHplMapShapeBody shapeBody;
+			shapeBody.msMaterial = file.ReadString();
+			file.Read(shapeBody.m_mtxTransform.v, sizeof(float) * 16);
+			const uint32_t lFlags = file.ReadInt();
+			shapeBody.mbCharCollider = (lFlags & 1) != 0;
+			shapeBody.mbBlocksLight = (lFlags & 2) != 0;
+			const uint32_t lColliders = file.ReadInt();
+			if(lColliders > 65536) file.mbOk = false;
+			for(uint32_t j = 0; file.mbOk && j < lColliders; ++j)
+			{
+				cHplMapShape *pShape = hplNew(cHplMapShape, ());
+				shapeBody.mvColliders.push_back(pShape);
+				pShape->mType = (eCollideShapeType)file.ReadInt();
+				file.Read(pShape->mvSize.v, sizeof(float) * 3);
+				file.Read(pShape->m_mtxOffset.v, sizeof(float) * 16);
+			}
+			if(file.mbOk) CreateShapeBody(&shapeBody);
+		}
+		bool bLow = false;
+		for(uint32_t i = 0; file.mbOk && i < header.mlMeshes; ++i)
+		{
+			const tString sName = file.ReadString();
+			const tString sMaterial = file.ReadString();
+			const bool bShadow = file.ReadInt() != 0;
+			const uint32_t lVertices = file.ReadInt();
+			const uint32_t lIndices = file.ReadInt();
+			if(lVertices > 4000000 || lIndices > 12000000) file.mbOk = false;
+			if(file.mbOk == false) break;
+			iVertexBuffer *pVtx = mpGraphics->GetLowLevel()->CreateVertexBuffer(eVertexBufferType_Hardware,
+				eVertexBufferDrawType_Tri, eVertexBufferUsageType_Static, lVertices, lIndices);
+			for(int k = 0; k < kPs3CacheArrays; ++k)
+			{
+				const int lCount = lVertices * gvPs3CacheArrays[k].mlElements;
+				pVtx->CreateElementArray(gvPs3CacheArrays[k].mType, eVertexBufferElementFormat_Float, gvPs3CacheArrays[k].mlElements);
+				pVtx->ResizeArray(gvPs3CacheArrays[k].mType, lCount);
+				file.Read(pVtx->GetFloatArray(gvPs3CacheArrays[k].mType), sizeof(float) * lCount);
+			}
+			pVtx->ResizeIndices(lIndices);
+			file.Read(pVtx->GetIndices(), sizeof(unsigned int) * lIndices);
+			pVtx->Compile(0);
+
+			cMesh *pMesh = hplNew(cMesh, (sName, _W(""), mpResources->GetMaterialManager(), mpResources->GetAnimationManager()));
+			cSubMesh *pSubMesh = pMesh->CreateSubMesh("SubMesh");
+			pSubMesh->SetVertexBuffer(pVtx);
+			if(sMaterial != "") pSubMesh->SetMaterial(mpResources->GetMaterialManager()->CreateMaterial(sMaterial));
+			pSubMesh->SetMaterialName(sMaterial);
+			pSubMesh->Compile();
+			cMeshEntity *pEntity = mpCurrentWorld->CreateMeshEntity(sName, pMesh, true);
+			pEntity->SetRenderFlagBit(eRenderableFlag_ShadowCaster, bShadow);
+			mlstStaticMeshEntities.push_back(pEntity);
+			++mlStaticMeshEntitiesCreated;
+			// The entities still need their part of the main memory.
+			if(bLow == false && (i & 31) == 0) bLow = PS3MainMemoryLow();
+			if(bLow) PS3MoveToVideoMemory(pVtx);
+		}
+		if(bLow) PS3MoveStaticMeshesToVideoMemory();
+		if(file.mbOk == false)
+		{
+			// Half of a map must not stay. Next time it is made from its parts.
+			remove(sPath);
+			FatalError("The kept map '%s' could not be read. It was deleted; please start the game again.\n", sPath);
+		}
+		Log("  Finished map read: %u KiB, %d bodies %d ms, %d meshes %d ms\n", (unsigned)(header.mlFileBytes / 1024),
+			(int)(header.mlMeshBodies + header.mlShapeBodies), (int)(lBodyTime - lStartTime),
+			(int)header.mlMeshes, (int)(cPlatform::GetApplicationTime() - lBodyTime));
+		return true;
+	}
+
+	void cWorldLoaderHplMap::PS3MergeStaticMeshesByLight()
+	{
+		// Create this file to compare speed or picture without the merge.
+		struct stat fileInfo;
+		if(stat("/dev_hdd0/data/Amnesia/nomerge.cfg", &fileInfo) == 0)
+		{
+			Log("  Light-aware merge: off (nomerge.cfg)\n");
+			return;
+		}
+
+		glPs3MergeAddLights = PS3ConfigNumber("mergelights.cfg", 0);
+		const unsigned long lStartTime = cPlatform::GetApplicationTime();
+
+		std::vector<cPs3MergeLight> vLights;
+		cLightListIterator lightIt = mpCurrentWorld->GetLightIterator();
+		while(lightIt.HasNext())
+		{
+			iLight *pLight = lightIt.Next();
+			cPs3MergeLight light;
+			light.mbBox = pLight->GetLightType() == eLightType_Box;
+			light.mvPos = pLight->GetWorldPosition();
+			light.mfRadius = pLight->GetRadius();
+			light.mvMin = pLight->GetBoundingVolume()->GetMin();
+			light.mvMax = pLight->GetBoundingVolume()->GetMax();
+			// Flickering and fading lights count with their largest radius, as
+			// they do in the renderer.
+			if(pLight->GetFlickerActive())
+				light.mfRadius = std::max(light.mfRadius,
+					std::max(pLight->GetFlickerOnRadius(), pLight->GetFlickerOffRadius()));
+			else if(pLight->IsFading())
+				light.mfRadius = std::max(light.mfRadius, pLight->GetDestRadius());
+			light.mbSpot = pLight->GetLightType() == eLightType_Spot &&
+				light.mfRadius == pLight->GetRadius();
+			vLights.push_back(light);
+		}
+
+		// Group what can share a draw: same material, same shadow flag.
+		typedef std::map<std::pair<cMaterial*, bool>, std::vector<cPs3MergeItem> > tGroupMap;
+		tGroupMap mapGroups;
+		int lBefore = 0, lFewLights = 0;
+		for(tMeshEntityListIt it = mlstStaticMeshEntities.begin(); it != mlstStaticMeshEntities.end(); ++it)
+		{
+			cMeshEntity *pEntity = *it;
+			if(pEntity->GetSubMeshEntityNum() != 1) continue;
+			cSubMeshEntity *pSub = pEntity->GetSubMeshEntity(0);
+			cMaterial *pMaterial = pSub->GetMaterial();
+			if(pMaterial == NULL || pMaterial->GetType() == NULL ||
+				pMaterial->GetType()->IsTranslucent() || pMaterial->GetType()->IsDecal() ||
+				pMaterial->HasWorldReflection() || pSub->GetVertexBuffer() == NULL)
+				continue;
+			cPs3MergeItem item;
+			item.mvEntities.push_back(pEntity);
+			item.mvMin = pSub->GetBoundingVolume()->GetMin();
+			item.mvMax = pSub->GetBoundingVolume()->GetMax();
+			item.mlVertices = pSub->GetVertexBuffer()->GetVertexNum();
+			PS3MergeFindLights(vLights, item);
+			++lBefore;
+			if(item.mlLocalLights <= kPs3MergeMaxLights) ++lFewLights;
+			mapGroups[std::make_pair(pMaterial,
+				pSub->GetRenderFlagBit(eRenderableFlag_ShadowCaster))].push_back(item);
+		}
+
+		int lAfter = 0;
+		for(tGroupMap::iterator groupIt = mapGroups.begin(); groupIt != mapGroups.end(); ++groupIt)
+		{
+			std::vector<cPs3MergeItem>& vItems = groupIt->second;
+			// Join the pair with the smallest joined box until none is allowed.
+			// Costs are kept between rounds; only the joined item's are redone.
+			std::vector<std::vector<float> > vCost(vItems.size());
+			cPs3MergeItem joined;
+			for(size_t a = 0; a < vItems.size(); ++a)
+			{
+				vCost[a].resize(a);
+				for(size_t b = 0; b < a; ++b)
+					vCost[a][b] = PS3MergeCost(vLights, vItems[a], vItems[b], joined);
+			}
+			for(;;)
+			{
+				int lBestA = -1, lBestB = -1;
+				float fBest = 0;
+				for(size_t a = 0; a < vItems.size(); ++a)
+					for(size_t b = 0; b < a; ++b)
+						if(vCost[a][b] >= 0 && (lBestA < 0 || vCost[a][b] < fBest))
+						{
+							fBest = vCost[a][b]; lBestA = (int)a; lBestB = (int)b;
+						}
+				if(lBestA < 0) break;
+
+				cPs3MergeItem& a = vItems[lBestA];
+				cPs3MergeItem& b = vItems[lBestB];
+				PS3MergeCost(vLights, a, b, joined);
+				b.mvMin = joined.mvMin; b.mvMax = joined.mvMax;
+				b.mlVertices += a.mlVertices;
+				b.mlLocalLights = joined.mlLocalLights;
+				b.mvLights = joined.mvLights;
+				b.mvEntities.insert(b.mvEntities.end(), a.mvEntities.begin(), a.mvEntities.end());
+				// The joined-away item stays as an empty slot.
+				a.mvEntities.clear();
+				for(size_t i = 0; i < vItems.size(); ++i)
+				{
+					if((int)i < lBestA) vCost[lBestA][i] = -1;
+					else if((int)i > lBestA) vCost[i][lBestA] = -1;
+					if((int)i == lBestB) continue;
+					const float fCost = vItems[i].mvEntities.empty() ? -1.0f :
+						PS3MergeCost(vLights, vItems[i], b, joined);
+					if((int)i < lBestB) vCost[lBestB][i] = fCost;
+					else vCost[i][lBestB] = fCost;
+				}
+			}
+
+			for(size_t i = 0; i < vItems.size(); ++i)
+			{
+				if(vItems[i].mvEntities.empty()) continue;
+				++lAfter;
+				if(vItems[i].mvEntities.size() > 1) PS3MergeStaticMeshGroup(vItems[i].mvEntities);
+			}
+		}
+
+		Log("  Light-aware merge: %d solid meshes to %d (%d materials, %d lights, %d meshes had at most %d lights), %d ms\n",
+			lBefore, lAfter, (int)mapGroups.size(), (int)vLights.size(), lFewLights, kPs3MergeMaxLights,
+			(int)(cPlatform::GetApplicationTime() - lStartTime));
+	}
+
+	cMeshEntity* cWorldLoaderHplMap::PS3MergeStaticMeshGroup(const std::vector<cMeshEntity*>& avEntities)
+	{
+		// The first merge already moved every vertex to world space, with these
+		// element sizes, so the streams can simply be put after each other.
+		const int lArrayNum = 5;
+		const cVertexDataArray vTypes[lArrayNum] =
+		{
+			{eVertexBufferElement_Position, 4},
+			{eVertexBufferElement_Normal, 3},
+			{eVertexBufferElement_Color0, 4},
+			{eVertexBufferElement_Texture0, 3},
+			{eVertexBufferElement_Texture1Tangent, 4}
+		};
+
+		int lVertices = 0, lIndices = 0;
+		for(size_t i = 0; i < avEntities.size(); ++i)
+		{
+			iVertexBuffer *pSource = avEntities[i]->GetSubMeshEntity(0)->GetVertexBuffer();
+			for(int k = 0; k < lArrayNum; ++k)
+				if(pSource->GetFloatArray(vTypes[k].mType) == NULL ||
+					pSource->GetElementNum(vTypes[k].mType) != vTypes[k].mlElementNum)
+				{
+					Warning("Light-aware merge skipped '%s': unexpected vertex layout\n",
+						avEntities[i]->GetName().c_str());
+					return NULL;
+				}
+			lVertices += pSource->GetVertexNum();
+			lIndices += pSource->GetIndexNum();
+		}
+
+		iVertexBuffer *pVtxBuffer = mpGraphics->GetLowLevel()->CreateVertexBuffer(eVertexBufferType_Hardware,
+			eVertexBufferDrawType_Tri, eVertexBufferUsageType_Static, lVertices, lIndices);
+		for(int k = 0; k < lArrayNum; ++k)
+		{
+			pVtxBuffer->CreateElementArray(vTypes[k].mType, eVertexBufferElementFormat_Float, vTypes[k].mlElementNum);
+			pVtxBuffer->ResizeArray(vTypes[k].mType, lVertices * vTypes[k].mlElementNum);
+		}
+		pVtxBuffer->ResizeIndices(lIndices);
+
+		int lVertex = 0;
+		unsigned int *pIndex = pVtxBuffer->GetIndices();
+		for(size_t i = 0; i < avEntities.size(); ++i)
+		{
+			iVertexBuffer *pSource = avEntities[i]->GetSubMeshEntity(0)->GetVertexBuffer();
+			const int lCount = pSource->GetVertexNum();
+			for(int k = 0; k < lArrayNum; ++k)
+				memcpy(pVtxBuffer->GetFloatArray(vTypes[k].mType) + lVertex * vTypes[k].mlElementNum,
+					pSource->GetFloatArray(vTypes[k].mType), lCount * vTypes[k].mlElementNum * sizeof(float));
+			const unsigned int *pSourceIndex = pSource->GetIndices();
+			for(int n = 0; n < pSource->GetIndexNum(); ++n) *pIndex++ = pSourceIndex[n] + lVertex;
+			lVertex += lCount;
+		}
+		pVtxBuffer->Compile(0);
+
+		cSubMeshEntity *pFirst = avEntities[0]->GetSubMeshEntity(0);
+		const tString sName = avEntities[0]->GetName();
+		cMesh *pMesh = hplNew( cMesh, (sName, _W(""), mpResources->GetMaterialManager(), mpResources->GetAnimationManager()) );
+		cSubMesh *pSubMesh = pMesh->CreateSubMesh("SubMesh");
+		pSubMesh->SetVertexBuffer(pVtxBuffer);
+		cMaterial *pMaterial = pFirst->GetMaterial();
+		pMaterial->IncUserCount();
+		pSubMesh->SetMaterial(pMaterial);
+		pSubMesh->SetMaterialName(pFirst->GetSubMesh()->GetMaterialName());
+		pSubMesh->Compile();
+
+		cMeshEntity *pMeshEntity = mpCurrentWorld->CreateMeshEntity(sName, pMesh, true);
+		pMeshEntity->SetRenderFlagBit(eRenderableFlag_ShadowCaster,
+			pFirst->GetRenderFlagBit(eRenderableFlag_ShadowCaster));
+
+		for(size_t i = 0; i < avEntities.size(); ++i)
+		{
+			mlstStaticMeshEntities.remove(avEntities[i]);
+			// The world lists it as static but leaves the entity's own flag unset,
+			// and without the flag it would look in the wrong list and leak it.
+			avEntities[i]->SetStatic(true);
+			mpCurrentWorld->DestroyMeshEntity(avEntities[i]);
+		}
+		mlstStaticMeshEntities.push_back(pMeshEntity);
+		if(PS3MainMemoryLow()) PS3MoveToVideoMemory(pVtxBuffer);
+		return pMeshEntity;
+	}
+#endif
 
 	void cWorldLoaderHplMap::CombineObjectsAndCreatePhysics(std::vector<cHplMapPhysicsObject> &avObjects, int alFirstIdx, int alLastIdx)
 	{
@@ -3718,6 +4436,9 @@ namespace hpl {
 			else
 				pUserData->mbCombine = true;
 #endif
+#if defined(HPL2_PS3)
+			PS3AssignStaticLightingCell(pUserData, vPosition);
+#endif
 
 			
 			pSubEnt->SetUserData(pUserData);
@@ -3795,7 +4516,8 @@ namespace hpl {
 			pShapeBody->m_mtxTransform = a_mtxTransform;
 			pShapeBody->mvColliders = *pColliderVec;
 			pShapeBody->mbBlocksLight = apSubEnt->GetRenderFlagBit(eRenderableFlag_ShadowCaster);
-			pShapeBody->msMaterial = apSubEnt->GetMaterial()->GetPhysicsMaterial();
+			// A material that failed to load must not stop the map.
+			pShapeBody->msMaterial = apSubEnt->GetMaterial() ? apSubEnt->GetMaterial()->GetPhysicsMaterial() : tString("Default");
 			
 			mlstStaticShapeBodies.push_back(pShapeBody);
 
@@ -3898,18 +4620,23 @@ namespace hpl {
 			for(int i=0;i<4;++i)
 				vUVCorners.push_back(apElement->GetAttributeVector2f("Corner" + cString::ToString(i+1) + "UV"));
 
+#if defined(HPL2_PS3)
+			// The forward renderer picks at most four lights per object, by
+			// the object's bounds. A floor plane 15 m wide then gets the
+			// small torches at one end and loses the large fill lights that
+			// cover all of it, and renders almost black. Split big planes
+			// into tiles of at most kPs3StaticLightingCellSize, so each tile
+			// picks the lights around it, as walls already do.
+			if(PS3CreateTiledPlane(sName, sMaterial, sMaterialName, vStartCorner, vEndCorner,
+					vUVCorners, vPosition, vRotation, vScale, bCastsShadows, bCollides, lID,
+					alstMeshEntities, apContainer))
+				return;
+#endif
 			//Create the mesh
 			cMesh *pMesh = mpGraphics->GetMeshCreator()->CreatePlane(sName,vStartCorner,vEndCorner,
 																	 vUVCorners[0],vUVCorners[1], vUVCorners[2], vUVCorners[3], 
 																	 sMaterial);
-
-
-			//////////////////////
-			//RENDER_DEBUG
-			/*cMeshEntity* pDebugMeshEntity = mpCurrentWorld->CreateMeshEntity(sName, pMesh);
-			pDebugMeshEntity->SetWorldMatrix(cMath::MatrixMul(cMath::MatrixRotate(vRotation, eEulerRotationOrder_XYZ),cMath::MatrixScale(vScale)));
-			pDebugMeshEntity->SetPosition(vPosition);
-			return;*/
+			if(pMesh == NULL) return;
 
 			//Create mesh entity
 			pMeshEntity = hplNew( cMeshEntity, (sName,pMesh,
@@ -3923,50 +4650,146 @@ namespace hpl {
 		//////////////////////////////////
 		// General Final Stuff
 		if(pMeshEntity)
-		{
-			//Set the transform
-			pMeshEntity->SetWorldMatrix(cMath::MatrixMul(cMath::MatrixRotate(vRotation, eEulerRotationOrder_XYZ),cMath::MatrixScale(vScale)));
-			pMeshEntity->SetPosition(vPosition);
-
-			//Id
-			pMeshEntity->SetUniqueID(lID);
-
-			//Add the mesh entity.
-			alstMeshEntities.push_back(pMeshEntity);
-
-			// Add all sub meshes to a new vector
-			for(int i=0; i<pMeshEntity->GetSubMeshEntityNum(); ++i)
-			{
-				cSubMeshEntity *pSubEnt = pMeshEntity->GetSubMeshEntity(i);
-				cSubMesh *pSubMesh = pSubEnt->GetSubMesh();
-				cMaterial *pMaterial = pSubEnt->GetMaterial();
-
-				cHplMapStaticUserData *pUserData = hplNew(cHplMapStaticUserData, ());
-				pUserData->mvScale = 1;
-				pUserData->mbCollides = bCollides;
-				pUserData->mbVisible = true;
-				pUserData->mbCharCollider = false;
-				
-				//If one sided and world reflector, do not combine!
-#if defined(HPL2_VITA)
-				pUserData->mbCombine =
-					VitaMapStaticSubMeshCanShareBatch(pSubMesh, pMaterial);
-#else
-				if(pSubMesh->GetIsOneSided() && pMaterial->HasWorldReflection())
-					pUserData->mbCombine = false;
-				else
-					pUserData->mbCombine = true;
-#endif
-				
-
-				pSubEnt->SetUserData(pUserData);
-				mlstTempStaticUserData.push_back(pUserData);
-				
-				apContainer->Add(pSubEnt);
-			}
-		}
-
+			AddPrimitiveMeshEntity(pMeshEntity, vPosition, vRotation, vScale, lID, bCollides,
+				alstMeshEntities, apContainer);
 	}
+
+	//-----------------------------------------------------------------------
+
+	void cWorldLoaderHplMap::AddPrimitiveMeshEntity(cMeshEntity *pMeshEntity,
+		const cVector3f& vPosition, const cVector3f& vRotation, const cVector3f& vScale,
+		int lID, bool bCollides, tMeshEntityList& alstMeshEntities,
+		cRenderableContainer_BoxTree *apContainer)
+	{
+		//Set the transform
+		pMeshEntity->SetWorldMatrix(cMath::MatrixMul(cMath::MatrixRotate(vRotation, eEulerRotationOrder_XYZ),cMath::MatrixScale(vScale)));
+		pMeshEntity->SetPosition(vPosition);
+
+		//Id
+		pMeshEntity->SetUniqueID(lID);
+
+		//Add the mesh entity.
+		alstMeshEntities.push_back(pMeshEntity);
+
+		// Add all sub meshes to a new vector
+		for(int i=0; i<pMeshEntity->GetSubMeshEntityNum(); ++i)
+		{
+			cSubMeshEntity *pSubEnt = pMeshEntity->GetSubMeshEntity(i);
+			cSubMesh *pSubMesh = pSubEnt->GetSubMesh();
+			cMaterial *pMaterial = pSubEnt->GetMaterial();
+
+			cHplMapStaticUserData *pUserData = hplNew(cHplMapStaticUserData, ());
+			pUserData->mvScale = 1;
+			pUserData->mbCollides = bCollides;
+			pUserData->mbVisible = true;
+			pUserData->mbCharCollider = false;
+			
+			//If one sided and world reflector, do not combine!
+#if defined(HPL2_VITA)
+			pUserData->mbCombine =
+				VitaMapStaticSubMeshCanShareBatch(pSubMesh, pMaterial);
+#else
+			if(pSubMesh->GetIsOneSided() && pMaterial->HasWorldReflection())
+				pUserData->mbCombine = false;
+			else
+				pUserData->mbCombine = true;
+#endif
+#if defined(HPL2_PS3)
+		PS3AssignStaticLightingCell(pUserData,
+				pSubEnt->GetBoundingVolume()->GetWorldCenter());
+#endif
+			
+
+			pSubEnt->SetUserData(pUserData);
+			mlstTempStaticUserData.push_back(pUserData);
+			
+			apContainer->Add(pSubEnt);
+		}
+	}
+
+#if defined(HPL2_PS3)
+	bool cWorldLoaderHplMap::PS3CreateTiledPlane(const tString& asName,
+		const tString& asMaterial, const tString& asMaterialName,
+		const cVector3f& avStartCorner, const cVector3f& avEndCorner,
+		const tVector2fVec& avUVCorners, const cVector3f& avPosition,
+		const cVector3f& avRotation, const cVector3f& avScale,
+		bool abCastsShadows, bool abCollides, int alID,
+		tMeshEntityList& alstMeshEntities, cRenderableContainer_BoxTree *apContainer)
+	{
+		// Same axis logic as cMeshCreator::CreatePlane.
+		const cVector3f vDiff = avEndCorner - avStartCorner;
+		int lNormalAxis = -1, lSame = 0;
+		int vAxes[2] = { -1, -1 }, lAxisCount = 0;
+		for(int i = 0; i < 3; ++i)
+		{
+			if(vDiff.v[i] == 0) { lNormalAxis = i; ++lSame; }
+			else if(lAxisCount < 2) vAxes[lAxisCount++] = i;
+		}
+		if(lNormalAxis < 0 || lSame != 1 || lAxisCount != 2) return false;
+
+		cVector3f vMin, vMax;
+		for(int i = 0; i < 3; ++i)
+		{
+			vMin.v[i] = cMath::Min(avStartCorner.v[i], avEndCorner.v[i]);
+			vMax.v[i] = cMath::Max(avStartCorner.v[i], avEndCorner.v[i]);
+		}
+		const float fSizeA = (vMax.v[vAxes[0]] - vMin.v[vAxes[0]]) * cMath::Abs(avScale.v[vAxes[0]]);
+		const float fSizeB = (vMax.v[vAxes[1]] - vMin.v[vAxes[1]]) * cMath::Abs(avScale.v[vAxes[1]]);
+		const int lTilesA = cMath::Min(24, (int)ceilf(fSizeA / kPs3PlaneTileSize - 0.01f));
+		const int lTilesB = cMath::Min(24, (int)ceilf(fSizeB / kPs3PlaneTileSize - 0.01f));
+		if(lTilesA <= 1 && lTilesB <= 1) return false;
+		const int lNumA = cMath::Max(lTilesA, 1), lNumB = cMath::Max(lTilesB, 1);
+
+		// CreatePlane gives corner UV n to the corner at (axis A, axis B):
+		// 0 = (min, max), 1 = (min, min), 2 = (max, min), 3 = (max, max).
+		const cVector2f& uv00 = avUVCorners[1];
+		const cVector2f& uv10 = avUVCorners[2];
+		const cVector2f& uv11 = avUVCorners[3];
+		const cVector2f& uv01 = avUVCorners[0];
+		struct Bilinear {
+			const cVector2f *p00, *p10, *p11, *p01;
+			cVector2f At(float s, float t) const {
+				return (*p00) * ((1 - s) * (1 - t)) + (*p10) * (s * (1 - t)) +
+					   (*p11) * (s * t) + (*p01) * ((1 - s) * t);
+			}
+		} uv = { &uv00, &uv10, &uv11, &uv01 };
+
+		// The plane mesh has its origin at its min corner, which the map
+		// places at WorldPos; each tile is offset from there.
+		const cMatrixf mtxRotScale = cMath::MatrixMul(
+			cMath::MatrixRotate(avRotation, eEulerRotationOrder_XYZ), cMath::MatrixScale(avScale));
+
+		for(int a = 0; a < lNumA; ++a)
+		for(int b = 0; b < lNumB; ++b)
+		{
+			const float s0 = (float)a / lNumA, s1 = (float)(a + 1) / lNumA;
+			const float t0 = (float)b / lNumB, t1 = (float)(b + 1) / lNumB;
+			cVector3f vTileMin = vMin, vTileMax = vMin;
+			const float fA = vMax.v[vAxes[0]] - vMin.v[vAxes[0]];
+			const float fB = vMax.v[vAxes[1]] - vMin.v[vAxes[1]];
+			vTileMin.v[vAxes[0]] = vMin.v[vAxes[0]] + fA * s0;
+			vTileMax.v[vAxes[0]] = vMin.v[vAxes[0]] + fA * s1;
+			vTileMin.v[vAxes[1]] = vMin.v[vAxes[1]] + fB * t0;
+			vTileMax.v[vAxes[1]] = vMin.v[vAxes[1]] + fB * t1;
+
+			const tString sTileName = asName + "_ps3t" + cString::ToString(a * lNumB + b);
+			cMesh *pMesh = mpGraphics->GetMeshCreator()->CreatePlane(sTileName, vTileMin, vTileMax,
+				uv.At(s0, t1), uv.At(s0, t0), uv.At(s1, t0), uv.At(s1, t1), asMaterial);
+			if(pMesh == NULL) continue;
+
+			cMeshEntity *pMeshEntity = hplNew( cMeshEntity, (sTileName, pMesh,
+				mpResources->GetMaterialManager(), mpResources->GetMeshManager(),
+				mpResources->GetAnimationManager()) );
+			pMeshEntity->SetRenderFlagBit(eRenderableFlag_ShadowCaster, abCastsShadows);
+			pMeshEntity->GetSubMeshEntity(0)->GetSubMesh()->SetMaterialName(asMaterialName);
+
+			const cVector3f vOffset = cMath::MatrixMul3x3(mtxRotScale, vTileMin - vMin);
+			AddPrimitiveMeshEntity(pMeshEntity, avPosition + vOffset, avRotation, avScale,
+				alID, abCollides, alstMeshEntities, apContainer);
+		}
+		return true;
+	}
+#endif
 
 	//-----------------------------------------------------------------------
 
@@ -4171,9 +4994,20 @@ namespace hpl {
 		//Iterate all entities in contents
 		cXmlElement* pXmlEntities = apXmlContents->GetFirstElement("Entities");
 		cXmlNodeListIterator it = pXmlEntities->GetChildIterator();
+#if defined(HPL2_PS3)
+		bool bPs3Low = false;
+		int lPs3Count = 0;
+#endif
 		while(it.HasNext())
 		{
 			cXmlElement* pXmlEntity = it.Next()->ToElement();
+#if defined(HPL2_PS3)
+			if(bPs3Low == false && (lPs3Count++ & 15) == 0 && PS3MainMemoryLow())
+			{
+				bPs3Low = true;
+				PS3MoveStaticMeshesToVideoMemory();
+			}
+#endif
 
 			CreateLoadedEntity(pXmlEntity, &lstLightBillboardListConnections);
 		}

@@ -26,6 +26,11 @@
 #include "system/MemoryManager.h"
 
 class TiXmlElement;
+#if defined(HPL2_PS3)
+namespace hpl { class cCompactXmlElement; typedef cCompactXmlElement tSerializeLoadElement; }
+#else
+typedef TiXmlElement tSerializeLoadElement;
+#endif
 
 namespace hpl {
 
@@ -334,7 +339,7 @@ namespace hpl {
 		// same canonical file as LoadFromFile.
 		static bool ResolveLoadFile(const tWString &asFile,
 			tWString &asResolvedFile, bool abCompressedAndCRC=false);
-		static void LoadFromElement(iSerializable* apData, TiXmlElement *apElement, bool abIsPointer=false);
+		static void LoadFromElement(iSerializable* apData, tSerializeLoadElement *apElement, bool abIsPointer=false);
 
 		static cSerializeSavedClass * GetClass(const tString &asName);
 
@@ -358,11 +363,11 @@ namespace hpl {
 		static bool SaveStreamContainer(FILE *apFile, int alDepth,
 			cSerializeMemberField *apField, iSerializable *apData);
 
-		static void LoadVariable(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
-		static void LoadArray(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
-		static void LoadClass(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
-		static void LoadClassPointer(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
-		static void LoadContainer(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
+		static void LoadVariable(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
+		static void LoadArray(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
+		static void LoadClass(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
+		static void LoadClassPointer(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
+		static void LoadContainer(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
 
 		static void FillSaveClassMembersList(tSerializeSavedClassList *apList, cSerializeSavedClass* apClass);
 		static void SaveSavedClassMembers(cSerializeSavedClass* apClass,iSerializable* apData);

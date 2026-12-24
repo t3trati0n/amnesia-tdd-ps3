@@ -151,6 +151,14 @@ void cLuxConfigHandler::LoadMainConfig()
 	mlMaxSoundChannels = gpBase->mpMainConfig->GetInt("Sound", "MaxChannels", 32);
 	mlSoundStreamBuffers = gpBase->mpMainConfig->GetInt("Sound", "StreamBuffers", 4);
 	mlSoundStreamBufferSize = gpBase->mpMainConfig->GetInt("Sound", "StreamBufferSize", 262144);
+#if defined(HPL2_PS3)
+	// Opening a stream decodes every buffer up front on the game thread:
+	// 4 x 256 KB is ~6 s of audio and stalled 200-300 ms on the PPU. 4 x 32 KB
+	// (~0.75 s) hung the game in the sound update on hardware; use the Vita's
+	// proven 2 x 64 KB (same 128 KB, refilled by OpenAL's stream thread).
+	mlSoundStreamBuffers = 2;
+	mlSoundStreamBufferSize = 64 * 1024;
+#endif
 }
 
 //-----------------------------------------------------------------------

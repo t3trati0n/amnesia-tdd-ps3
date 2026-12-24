@@ -18,6 +18,12 @@
  */
 
 #include "LuxLoadScreenHandler.h"
+#if defined(HPL2_PS3)
+#include <unistd.h>
+#endif
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "LuxHelpFuncs.h"
 #include "LuxInputHandler.h"
@@ -239,9 +245,23 @@ void cLuxLoadScreenHandler::DrawGameScreen()
 	msCurrentGameScreenImage = msLoadTextImage;
 
 	mfLoadingAlpha = 1.0f;
+#if defined(HPL2_PS3)
+	// The loading screen is a single frame that stays up for the whole load.
+	// RPCS3 (async shader mode) draws a pipeline's first frames with its
+	// shader interpreter, which renders this text as solid blocks, so present
+	// it a few times, with short pauses, to let the compiled pipeline take
+	// over. On hardware this only repeats the same frame.
+	for(int i = 0; i < 6; ++i)
+	{
+		DrawGameScreen(gpBase->mpHelpFuncs->GetSet());
+		if(i == 5) PS3RequestFrameDump("loading");
+		gpBase->mpHelpFuncs->DrawSetToScreen();
+		if(i < 5) usleep(40 * 1000);
+	}
+#else
 	DrawGameScreen(gpBase->mpHelpFuncs->GetSet());
-
 	gpBase->mpHelpFuncs->DrawSetToScreen();
+#endif
 
 }
 

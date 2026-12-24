@@ -69,7 +69,12 @@ public:
 	void FlushPendingSaves();
 	bool LoadGameFromFile(const tWString& asFile);
 
-	bool AutoSave();
+	/** abInBackground writes the file while the game goes on (PS3). */
+	bool AutoSave(bool abInBackground=false);
+#if defined(HPL2_PS3)
+	/** No saves in the background while a map loads: it changes the saved maps. */
+	void SetPS3BackgroundAllowed(bool abX) { mbPS3BackgroundAllowed = abX; }
+#endif
 	bool AutoLoad(bool abResetProgressLogger);
 
 	bool SaveFileExists();
@@ -93,6 +98,10 @@ private:
 	void DeleteOldestSaveFiles(const tWString &asFolder, int alMax);
 	tWString GetNewestSaveFile(const tWString &asFolder);
 
+#if defined(HPL2_PS3)
+	bool mbPS3BackgroundAllowed;
+	bool mbPS3SaveInBackground;
+#endif
 	bool mbInitialized;
 	bool mbStartThread;
 

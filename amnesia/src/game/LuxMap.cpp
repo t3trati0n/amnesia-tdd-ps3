@@ -18,6 +18,9 @@
  */
 
 #include "LuxMap.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "LuxConfigHandler.h"
 
@@ -447,14 +450,32 @@ void cLuxMap::Update(float afTimeStep)
 
 	////////////////////////////////////
 	// Iterate entities
+#if defined(HPL2_PS3)
+	unsigned long long vTypeTicks[8] = { 0 };
+#endif
 	tLuxEntityListIt entityIt = mlstEntities.begin();
 	for(; entityIt != mlstEntities.end(); ++entityIt)
 	{
 		iLuxEntity *pEntity = *entityIt;
 
+#if defined(HPL2_PS3)
+		if(pEntity->IsActive() == false) continue;
+		const unsigned long long lStart = PS3ProfTicks();
+		pEntity->UpdateLogic(afTimeStep);
+		const unsigned long long lTicks = PS3ProfTicks() - lStart;
+		const int lType = pEntity->GetEntityType() < 8 ? pEntity->GetEntityType() : 7;
+		vTypeTicks[lType] += lTicks;
+		PS3SpikeNote("entity ", pEntity->GetName().c_str(), lTicks);
+#else
         if(pEntity->IsActive()) 
 			pEntity->UpdateLogic(afTimeStep);
+#endif
 	}
+#if defined(HPL2_PS3)
+	static const char* vTypeNames[8] = { "  map: entities 0", "  map: entities 1", "  map: entities 2", "  map: entities 3",
+		"  map: entities 4", "  map: entities 5", "  map: entities 6", "  map: entities 7" };
+	for(int i = 0; i < 8; ++i) if(vTypeTicks[i]) PS3ProfAddTicks(vTypeNames[i], vTypeTicks[i]);
+#endif
 
 	UpdateToBeDesotroyedEntities(true);
 
@@ -468,6 +489,9 @@ void cLuxMap::RunScript(const tString& asCommand)
 	if(mpScript==NULL) return;
 	if(this != gpBase->mpMapHandler->GetCurrentMap()) return;
 
+#if defined(HPL2_PS3)
+	cPS3SpikeNote oNote("script ", asCommand);
+#endif
     mpScript->Run(asCommand);
 }
 

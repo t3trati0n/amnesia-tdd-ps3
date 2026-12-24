@@ -18,6 +18,10 @@
  */
 
 #include "LuxBase.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#include "impl/PS3SmallFiles.h"
+#endif
 
 #include "graphics/DeferredRenderScalePolicy.h"
 #if defined(__ANDROID__)
@@ -36,6 +40,10 @@
 #include "LuxVitaDataOptimizer.h"
 #include "LuxVitaDevLink.h"
 #endif
+#endif
+#if defined(HPL2_PS3) && !defined(HPL2_VITA)
+#include "system/LogicTimer.h"
+#include "LuxVitaGraphicsPolicy.h"
 #endif
 
 #include "LuxInputHandler.h"
@@ -1223,6 +1231,11 @@ bool cLuxBase::StartGame(const tString& asFile, const tString& asFolder, const t
 
 	}
 
+#if defined(HPL2_PS3)
+	if(PS3AutotestMap()[0] != 0) sMapFile = PS3AutotestMap();
+	if(PS3AutotestStartPos()[0] != 0) sStartPos = PS3AutotestStartPos();
+#endif
+
 	///////////////////
 	//Special ptest setup
 	if(gpBase->mbPTestActivated)
@@ -1537,7 +1550,7 @@ bool cLuxBase::CheckFeatureSupport()
 			return false;
 		}
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		// The native Vita forward renderer uses one color output. Applying the
 		// desktop deferred-renderer MRT requirement here would reject a valid
 		// device before reaching the menu.
@@ -1621,6 +1634,16 @@ bool cLuxBase::InitMainConfig()
 	mpMainConfig = LoadConfigFile(msDefaultMainConfigPath,
 		msBaseSavePath + _W("main_settings.cfg"), false, &bLoadedDefaultMainConfig);
 	if(mpMainConfig==NULL) return false;
+
+#if defined(HPL2_PS3)
+	// Once: a steady 30 fps. Both stay changeable in the options.
+	if(mpMainConfig->GetInt("Engine", "PS3FramePacingVersion", 0) < 1)
+	{
+		mpMainConfig->SetBool("Screen", "Vsync", true);
+		mpMainConfig->SetBool("Engine", "LimitFPS", true);
+		mpMainConfig->SetInt("Engine", "PS3FramePacingVersion", 1);
+	}
+#endif
 
 #if defined(__ANDROID__)
 	if(bLoadedDefaultMainConfig)
@@ -1768,6 +1791,9 @@ bool cLuxBase::InitMainConfig()
 
 	mbShowPreMenu = mpMainConfig->GetBool("Main", "ShowPreMenu", true);
 	mbShowMenu = mpMainConfig->GetBool("Main", "ShowMenu",true);
+#if defined(HPL2_PS3)
+	if(PS3AutotestDirect()) { mbShowPreMenu = false; mbShowMenu = false; }
+#endif
 
 #if defined(HPL2_VITA)
 	// The ordinary hpl.log is flushed often enough for hardware bring-up. The
@@ -1896,6 +1922,9 @@ void cLuxBase::ExitConfig()
 
 bool cLuxBase::SaveConfig()
 {
+#if defined(HPL2_PS3)
+	if(PS3TestNoSaves()) return true;
+#endif
 	bool bSaved = true;
 
 	/////////////////////////////////////
@@ -1972,6 +2001,10 @@ bool cLuxBase::InitEngine()
 	cEngineInitVars vars;
 #if defined(HPL2_VITA)
 	vars.mGame.mlUpdateRate = LuxVitaLogicUpdatesPerSecond();
+#elif defined(HPL2_PS3)
+	// 60 logic updates a second: at 20-30 fps each frame runs 2 or 3 updates,
+	// which moves far more evenly than 30 a second (1 or 2, i.e. visible judder).
+	vars.mGame.mlUpdateRate = 60;
 #endif
 	vars.mGraphics.mvScreenSize =  mpConfigHandler->mvScreenSize;
 	vars.mGraphics.mlDisplay = mpConfigHandler->mlDisplay;
@@ -2082,9 +2115,16 @@ bool cLuxBase::InitEngine()
 	#endif
 #endif
 	mpEngine = CreateHPLEngine(hplApi, eHplSetup_All, &vars);
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
+	// PS3: the default allows 6 catch-up updates (physics, scripts, player)
+	// per rendered frame; below 20 fps that spiral is most of the frame time.
+#if defined(HPL2_PS3)
+	// 4 catch-up updates keep real time down to 15 fps.
+	mpEngine->GetLogicTimer()->SetMaxUpdates(4);
+#else
 	mpEngine->GetLogicTimer()->SetMaxUpdates(
 		LuxVitaMaximumCatchUpUpdates());
+#endif
 #endif
 	
 	/////////////////////////
@@ -2102,6 +2142,11 @@ bool cLuxBase::InitEngine()
 
 	cMaterialManager* pMatMgr = mpEngine->GetResources()->GetMaterialManager();
 	pMatMgr->SetTextureSizeDownScaleLevel(mpConfigHandler->mlTextureQuality);
+#if defined(HPL2_PS3)
+	// Automatic tests: another texture quality (0 high, 2 low), not saved.
+	if(PS3AutotestSeconds() > 0)
+		pMatMgr->SetTextureSizeDownScaleLevel(PS3ConfigNumber("texquality.cfg", mpConfigHandler->mlTextureQuality));
+#endif
 	pMatMgr->SetTextureFilter((eTextureFilter)mpConfigHandler->mlTextureFilter);
 	pMatMgr->SetTextureAnisotropy(mpConfigHandler->mfTextureAnisotropy);
 	
@@ -2114,6 +2159,18 @@ bool cLuxBase::InitEngine()
 	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath, msUserResourceDir);
 #else
 	mpEngine->GetResources()->LoadResourceDirsFile(msResourceConfigPath);
+#endif
+
+#if defined(HPL2_PS3)
+	{
+		std::vector<std::string> vPaths;
+		cFileSearcher *pSearcher = mpEngine->GetResources()->GetFileSearcher();
+		pSearcher->PS3AddPathsOfType("snt", vPaths);
+		pSearcher->PS3AddPathsOfType("ps", vPaths);
+		pSearcher->PS3AddPathsOfType("mat", vPaths);
+		pSearcher->PS3AddPathsOfType("ogg", vPaths);
+		PS3SmallFilesLoad(vPaths);
+	}
 #endif
 
 	mpEngine->GetPhysics()->LoadSurfaceData(msMaterialConfigPath);

@@ -1640,7 +1640,7 @@ void cLuxInputHandler::UpdateGameInput()
 	{
 		if(mpInput->BecameTriggerd(eLuxAction_QuickSave))
 		{
-			gpBase->mpSaveHandler->AutoSave();
+			gpBase->mpSaveHandler->AutoSave(true);
 		}
 		if(mpInput->BecameTriggerd(eLuxAction_QuickLoad))
 		{

@@ -39,6 +39,11 @@
 #include "LuxSavedGame.h"
 #include "LuxSaveHeaderPolicy.h"
 
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#include <sys/thread.h>
+#endif
+
 #include <new>
 #include <stdio.h>
 
@@ -93,6 +98,49 @@ namespace
 }
 
 //-----------------------------------------------------------------------
+
+#if defined(HPL2_PS3)
+// Writes one save while the game goes on. The data is a copy, except for the
+// saved maps: whatever changes those calls FlushPendingSaves() first.
+static cLuxSaveGame_SaveData* gpPS3SaveData = NULL;
+static tWString gsPS3SaveFile;
+static sys_ppu_thread_t gPS3SaveThread;
+static bool gbPS3SaveRunning = false;
+
+static void PS3SaveThread(void*)
+{
+	const unsigned long long lStart = PS3ProfNow();
+	cSerializeClass::SaveToFile(gpPS3SaveData, gsPS3SaveFile, "SaveGame");
+	Log("[ps3 save] written in the background in %u ms\n", (unsigned int)((PS3ProfNow() - lStart) / 1000));
+	sysThreadExit(0);
+}
+
+static void PS3WaitForSave()
+{
+	if(gbPS3SaveRunning == false) return;
+	u64 lReturn = 0;
+	sysThreadJoin(gPS3SaveThread, &lReturn);
+	gbPS3SaveRunning = false;
+	hplDelete(gpPS3SaveData);
+	gpPS3SaveData = NULL;
+}
+
+static bool PS3StartSave(cLuxSaveGame_SaveData* apData, const tWString& asFile)
+{
+	PS3WaitForSave();
+	gpPS3BeforeExit = PS3WaitForSave;
+	gpPS3SaveData = apData;
+	gsPS3SaveFile = asFile;
+	// A higher number is a lower priority; the main thread has about 1000.
+	if(sysThreadCreate(&gPS3SaveThread, PS3SaveThread, NULL, 2000, 0x40000, THREAD_JOINABLE, (char*)"save") != 0)
+	{
+		gpPS3SaveData = NULL;
+		return false;
+	}
+	gbPS3SaveRunning = true;
+	return true;
+}
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 // CONSTRUCTORS
@@ -208,6 +256,10 @@ void cLuxSaveHandlerThreadClass::UpdateThread()
 
 cLuxSaveHandler::cLuxSaveHandler() : iLuxUpdateable("LuxSaveHandler")
 {
+#if defined(HPL2_PS3)
+	mbPS3BackgroundAllowed = true;
+	mbPS3SaveInBackground = false;
+#endif
 	mbInitialized = false;
 	mbStartThread = false;
 
@@ -255,10 +307,24 @@ void cLuxSaveHandler::Reset()
 
 void cLuxSaveHandler::SaveGameToFile(const tWString& asFile, bool abSaveSnapshot)
 {
+#if defined(HPL2_PS3)
+	if(PS3TestNoSaves()) return;
+#endif
 	Log("-------- BEGIN SAVE TO: %s ---------\n", cString::To8Char(asFile).c_str());
 
+#if defined(HPL2_PS3)
+	PS3WaitForSave();
+	const unsigned long long lStart = PS3ProfNow();
+#endif
 	cLuxSaveGame_SaveData* pData = CreateSaveGameData();
 
+#if defined(HPL2_PS3)
+	Log("[ps3 save] state copied in %u ms, %s\n", (unsigned int)((PS3ProfNow() - lStart) / 1000),
+		mbPS3SaveInBackground ? "writing in the background" : "writing now");
+	pData->mpSavedMaps = gpBase->mpMapHandler->GetSavedMapCollection();
+	if(mbPS3SaveInBackground && PS3StartSave(pData, asFile)) {}
+	else
+#endif
 	if(mSaveHandlerThreadClass.IsRunning())
 		mSaveHandlerThreadClass.Save(pData, asFile);
 	else
@@ -290,6 +356,9 @@ void cLuxSaveHandler::SaveGameToFile(const tWString& asFile, bool abSaveSnapshot
 
 void cLuxSaveHandler::FlushPendingSaves()
 {
+#if defined(HPL2_PS3)
+	PS3WaitForSave();
+#endif
 	if(mSaveHandlerThreadClass.IsRunning())
 		mSaveHandlerThreadClass.ProcessPendingSaves();
 }
@@ -442,6 +511,9 @@ bool cLuxSaveHandler::LoadGameFromFile(const tWString& asFile)
 		//cSerializeClass::SetLog(true);
 		bLoaded = cSerializeClass::LoadFromFile(pSaveGame, sResolvedFile);
 		//cSerializeClass::SetLog(false);
+#if defined(HPL2_PS3)
+		PS3LogMainMemory("save read");
+#endif
 	}
 	catch(const std::bad_alloc&)
 	{
@@ -536,6 +608,9 @@ bool cLuxSaveHandler::LoadGameFromFile(const tWString& asFile)
 			Error("Unexpected failure while applying save '%s'.\n", sLogFile.c_str());
 		return false;
 	}
+#if defined(HPL2_PS3)
+	PS3LogMainMemory("save applied");
+#endif
 	LuxDestroyLoadedSaveData(pSaveGame);
 
 	Log("-------- END LOAD ---------\n");
@@ -544,7 +619,7 @@ bool cLuxSaveHandler::LoadGameFromFile(const tWString& asFile)
 
 //-----------------------------------------------------------------------
 
-bool cLuxSaveHandler::AutoSave()
+bool cLuxSaveHandler::AutoSave(bool abInBackground)
 {
 	//////////////////////
 	// HARDMODE
@@ -554,7 +629,13 @@ bool cLuxSaveHandler::AutoSave()
 
 	DeleteOldestSaveFiles(gpBase->msProfileSavePath, mlMaxAutoSaves);
 	
+#if defined(HPL2_PS3)
+	mbPS3SaveInBackground = abInBackground && mbPS3BackgroundAllowed;
+#endif
 	SaveGameToFile(gpBase->msProfileSavePath+GetSaveName(_W("AutoSave")));
+#if defined(HPL2_PS3)
+	mbPS3SaveInBackground = false;
+#endif
 
 	return true;
 }
@@ -722,7 +803,7 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave,
 		msOldMapFolder != gpBase->mpMapHandler->GetMapFolder() || 
 		pCurrentMap->GetFileName() != apSave->mMap.msFileName))
 	{
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// Do not keep an unrelated world or its cache resident while the save
 		// snapshot and destination map are both in memory.
 		cache.Destroy();
@@ -835,6 +916,10 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave,
 	// Destroy cache
 	cache.Destroy();
 
+#if defined(HPL2_PS3)
+	PS3SettlePhysics(pCurrentMap);
+	PS3UploadPendingGeometry();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -905,6 +990,9 @@ tWString cLuxSaveHandler::GetSaveName(const tWString &asPrefix)
 
 void cLuxSaveHandler::DeleteOldestSaveFiles(const tWString &asFolder, int alMax)
 {
+#if defined(HPL2_PS3)
+	if(PS3TestNoSaves()) return;
+#endif
 	//////////////////////////
 	// Get save files
 	tWStringList lstFiles;

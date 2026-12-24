@@ -282,7 +282,7 @@ private:
 	iTexture *mpScreenBlurTexture;
 	cGuiGfxElement *mpScreenBlurGfx;
 	iGpuProgram *mpBlurProgram[2]; //0=Hori, 1=Vert
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	bool mbBackgroundCapturePending;
 #endif
 

@@ -18,6 +18,9 @@
  */
 
 #include "gui/GuiSet.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXResources.h"
+#endif
 
 #include "math/Math.h"
 #include "system/LowLevelSystem.h"
@@ -511,6 +514,19 @@ namespace hpl {
 	void cGuiSet::Render(cFrustum *apFrustum)
 	{
 		iLowLevelGraphics *pLowLevelGraphics = mpGraphics->GetLowLevel();
+#if defined(HPL2_PS3)
+		if(cGpuProgramRSX::GetCurrent())
+		{
+			static int lLeftoverLogs = 0;
+			if(lLeftoverLogs < 10)
+			{
+				++lLeftoverLogs;
+				Log("[ps3 gui] program '%s' still bound when the GUI renders; unbinding\n",
+					cGpuProgramRSX::GetCurrent()->GetName().c_str());
+			}
+			cGpuProgramRSX::GetCurrent()->UnBind();
+		}
+#endif
 	
 		///////////////////////////////////
 		// Init rendering

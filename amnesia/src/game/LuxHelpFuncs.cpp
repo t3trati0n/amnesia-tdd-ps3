@@ -173,6 +173,13 @@ bool cLuxHelpFuncs::PlayGuiSoundData(const tString& asName,eSoundEntryType aDest
 	
 	tString sSoundName = pSoundData->GetRandomSoundName(aSoundType, abSkipPreviousRandom);
 	cSoundEntry *pSound = NULL;
+#if defined(HPL2_PS3)
+	// World sounds with extra data are footsteps, which only read the distances.
+	if(apOutputData == NULL || aDestType == eSoundEntryType_World)
+		pSoundHandler->PS3PlayGuiWhenReady(sSoundName, pSoundData->ShouldStreamSound(aSoundType, sSoundName, false),
+			pSoundData->GetVolume()*afVolMul, aDestType);
+	else
+#endif
 #if defined(HPL2_VITA)
 	if(pSoundData->ShouldStreamSound(aSoundType, sSoundName, false))
 		pSound = pSoundHandler->PlayGuiStream(sSoundName, false,

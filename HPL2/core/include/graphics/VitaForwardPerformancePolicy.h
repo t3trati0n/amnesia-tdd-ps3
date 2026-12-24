@@ -17,6 +17,13 @@
 #error HPL2_VITA_FORWARD_SCENE_WIDTH and HPL2_VITA_FORWARD_SCENE_HEIGHT must be defined together
 #endif
 
+#if defined(HPL2_PS3) && !defined(HPL2_VITA_FORWARD_SCENE_WIDTH)
+/* PS3: the final composite scales the 3D scene to the display (720p or
+   1080p, from the XMB setting). scene.cfg can choose another size. */
+#define HPL2_VITA_FORWARD_SCENE_WIDTH 1024
+#define HPL2_VITA_FORWARD_SCENE_HEIGHT 576
+#endif
+
 #if !defined(HPL2_VITA_FORWARD_SCENE_WIDTH)
 /* Hardware-tested production baseline: 50% of 960x544 in each axis. */
 #define HPL2_VITA_FORWARD_SCENE_WIDTH 480
@@ -28,7 +35,9 @@
 #error Vita forward scene dimensions must be positive
 #endif
 
-#if HPL2_VITA_FORWARD_SCENE_WIDTH > 960 || \
+#if defined(HPL2_PS3)
+/* PS3 scene extents are checked against the 1280x720 display at runtime. */
+#elif HPL2_VITA_FORWARD_SCENE_WIDTH > 960 || \
 	HPL2_VITA_FORWARD_SCENE_HEIGHT > 544
 #error Vita forward scene dimensions must not exceed the 960x544 display
 #endif
@@ -38,7 +47,8 @@
  * ideal scaled height by at most half a pixel; this admits controlled A/B
  * extents such as 768x435 without allowing a visibly different aspect ratio.
  */
-#if HPL2_VITA_FORWARD_SCENE_WIDTH * 17 > \
+#if defined(HPL2_PS3)
+#elif HPL2_VITA_FORWARD_SCENE_WIDTH * 17 > \
 	HPL2_VITA_FORWARD_SCENE_HEIGHT * 30
 #if HPL2_VITA_FORWARD_SCENE_WIDTH * 17 - \
 	HPL2_VITA_FORWARD_SCENE_HEIGHT * 30 > 15
@@ -100,9 +110,25 @@ namespace hpl
 		bool mbSpotGobos;
 	};
 
+#if defined(HPL2_PS3)
+	/** Applies scene.cfg: 480, 576 or 720 lines. Anything else keeps the size. */
+	void PS3SceneSize(int& alWidth, int& alHeight);
+#endif
+
 	inline cVitaForwardPerformanceSettings VitaForwardPerformanceSettings()
 	{
-		return cVitaForwardPerformanceSettings();
+		cVitaForwardPerformanceSettings settings;
+#if defined(HPL2_PS3)
+		/* The RSX has far more headroom than the Vita: four lights per
+		 * object with normal and specular maps, bloom, and a 60 FPS target. */
+		settings.mlMaximumLights = 4; // 2 measured no clear gain on hardware
+		settings.mbNormalMaps = true;
+		settings.mbSpecularMaps = true;
+		settings.mbNativeBloom = true;
+		settings.mlTargetRenderFPS = 60;
+		PS3SceneSize(settings.mlSceneWidth, settings.mlSceneHeight);
+#endif
+		return settings;
 	}
 
 	/*

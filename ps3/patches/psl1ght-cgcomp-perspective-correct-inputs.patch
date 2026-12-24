@@ -1,0 +1,20 @@
+--- a/tools/cgcomp/source/fpparser.cpp
++++ b/tools/cgcomp/source/fpparser.cpp
+@@ -710,14 +710,9 @@
+ u8 CFPParser::IsPCDisablingInstruction(struct nvfx_insn *insn)
+ {
+ 	switch(insn->op) {
+-		case OPCODE_DP2:
+-		case OPCODE_DP2A:
+-		case OPCODE_DP3:
+-		case OPCODE_DP4:
+-		case OPCODE_MUL:
+-		case OPCODE_DIV:
+-		case OPCODE_NRM3:
+-			return 1;
++		// Arithmetic on a texcoord input must see the perspective-correct
++		// value: with the bit set the input reads as value / w, so a view
++		// position reaches DP3/MUL/NRM divided by the view depth.
+ 		case OPCODE_TEX:
+ 			if(insn->tex_target == PARAM_SAMPLERCUBE) return 1;
+ 		default:

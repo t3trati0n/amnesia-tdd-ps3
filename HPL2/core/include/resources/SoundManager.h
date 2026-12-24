@@ -43,6 +43,20 @@ namespace hpl {
 		 * follow the low-level backend's supported-format order. */
 		bool ResolveSoundPath(const tString& asName, tWString& asFilePath,
 			tString* apResolvedName=NULL);
+#if defined(HPL2_PS3)
+		/** True when the sound can start without touching the HDD on this
+		 * thread: a loaded sample or an opened stream. Otherwise queues it
+		 * on the sound worker thread. */
+		bool PS3SoundReadyToPlay(const tString& asName, bool abStream);
+		/** While on, preloading a sound entity queues its samples on the worker
+		 * thread instead of loading them at once. Off during map loads. */
+		void SetPS3PreloadInBackground(bool abX){ mbPS3Background = abX; }
+		bool GetPS3PreloadInBackground(){ return mbPS3Background; }
+		/** Turns samples the worker finished into resources. Once per frame. */
+		void PS3CollectSamples();
+		// Waits for the sounds a map asked for while it loaded.
+		void PS3FinishPreload();
+#endif
 
 		void Destroy(iResourceBase* apResource);
 		void Unload(iResourceBase* apResource);
@@ -56,6 +70,11 @@ namespace hpl {
 		tStringList mlstFileFormats;
 
 		tSoundDataList mlstStreamData;
+#if defined(HPL2_PS3)
+		struct cPS3Sample { tString msName; tWString msPath; };
+		std::list<cPS3Sample> mlstPS3Samples; // asked for, not collected yet
+		bool mbPS3Background;
+#endif
 
 		iSoundData *FindSampleData(const tString &asName, tWString &asFilePath);
 		void FindStreamPath(const tString &asName, tWString &asFilePath);

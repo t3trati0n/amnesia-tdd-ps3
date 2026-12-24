@@ -166,7 +166,7 @@ namespace hpl {
 
 		void SetActive(bool abX) {mbActive = abX;}
 		inline bool IsActive()  const { return mbActive;}
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		void SetPhysicsUpdateActive(bool abActive)
 		{
 			mbPhysicsUpdateActive = abActive;
@@ -389,7 +389,7 @@ namespace hpl {
 		tString msName;
 		tWString msFilePath;
 		bool mbActive;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		bool mbPhysicsUpdateActive;
 #endif
 

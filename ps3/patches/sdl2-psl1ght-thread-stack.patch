@@ -1,0 +1,16 @@
+--- a/src/thread/psl1ght/SDL_systhread.c
++++ b/src/thread/psl1ght/SDL_systhread.c
+@@ -70,8 +70,11 @@
+ SDL_SYS_CreateThread(SDL_Thread * thread)
+ {
+ 	sys_ppu_thread_t id;
+-	size_t stack_size = 0x4000;
+-	u64 priority = 1500;
++	/* 16 KiB was too small for audio callbacks that mix (OpenAL Soft). */
++	size_t stack_size = thread->stacksize > 0x40000 ? thread->stacksize : 0x40000;
++	/* Audio threads must outrank the game's main thread (about 1000; lower
++	 * is higher on lv2) or the mixer starves and falls behind. */
++	u64 priority = (thread->name && SDL_strncmp(thread->name, "SDLAudio", 8) == 0) ? 400 : 1500;
+ 
+     /* Create the thread and go! */
+ 	int s = sysThreadCreate(&id, RunThread, thread, priority, stack_size, THREAD_JOINABLE, "SDL");

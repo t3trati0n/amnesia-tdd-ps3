@@ -68,9 +68,37 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
+#if defined(HPL2_PS3)
+	bool cMusicHandler::PlayWhenReady(const tString& asFileName,float afVolume, float afFadeStepSize, bool abLoop, bool abResume)
+	{
+		if(mpLock != NULL || (mpMainSong != NULL && mpMainSong->msFileName == asFileName) ||
+			mpResources->GetSoundManager()->PS3SoundReadyToPlay(asFileName, true))
+			return Play(asFileName, afVolume, afFadeStepSize, abLoop, abResume);
+
+		// The old song fades meanwhile; Update() starts the new one.
+		if(mpMainSong != NULL)
+		{
+			mpMainSong->mfVolumeAdd = afFadeStepSize;
+			mlstFadingSongs.push_back(mpMainSong);
+			mpMainSong = NULL;
+		}
+		msPendingSong = asFileName;
+		mfPendingVolume = afVolume;
+		mfPendingFadeStep = afFadeStepSize;
+		mbPendingLoop = abLoop;
+		mbPendingResume = abResume;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+#endif
+
 	bool cMusicHandler::Play(const tString& asFileName,float afVolume, float afFadeStepSize, bool abLoop, bool abResume)
 	{
 		bool bSongIsPlaying = false;  
+#if defined(HPL2_PS3)
+		msPendingSong = "";
+#endif
 
 		if(mpLock!=NULL){
 			mpLock->msFileName = asFileName;
@@ -143,6 +171,9 @@ namespace hpl {
 
 	void cMusicHandler::Stop(float afFadeStepSize)
 	{
+#if defined(HPL2_PS3)
+		msPendingSong = "";
+#endif
 		if(mpMainSong==NULL)return;
 
 		if(afFadeStepSize<0)afFadeStepSize=-afFadeStepSize;
@@ -196,6 +227,9 @@ namespace hpl {
 
 	void cMusicHandler::ClearAll()
 	{
+#if defined(HPL2_PS3)
+		msPendingSong = "";
+#endif
 		if(mpMainSong)
 		{
 			mpMainSong->mpStream->Stop();
@@ -279,6 +313,15 @@ namespace hpl {
 	void cMusicHandler::Update(float afTimeStep)
 	{
 		if(mbIsPaused)return;
+
+#if defined(HPL2_PS3)
+		if(msPendingSong != "" &&
+			mpResources->GetSoundManager()->PS3SoundReadyToPlay(msPendingSong, true))
+		{
+			const tString sSong = msPendingSong; // Play clears it
+			Play(sSong, mfPendingVolume, mfPendingFadeStep, mbPendingLoop, mbPendingResume);
+		}
+#endif
 
 		/////////////////////////////////
 		// Update volume mul

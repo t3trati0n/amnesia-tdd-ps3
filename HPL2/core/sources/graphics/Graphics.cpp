@@ -54,7 +54,7 @@
 #include "graphics/RendererDeferred.h"
 #include "graphics/RendererWireFrame.h"
 #include "graphics/RendererSimple.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "graphics/RendererVitaForward.h"
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 #include "impl/LowLevelGraphicsVitaGxm.h"
@@ -188,8 +188,12 @@ namespace hpl {
 
 			mvRenderers.resize(eRenderer_LastEnum, NULL);
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
+#if defined(HPL2_VITA)
 			Log(" PS Vita renderer: native GXM forward path.\n");
+#else
+			Log(" Forward renderer (Vita shader set) on this platform.\n");
+#endif
 			mvRenderers[eRenderer_Main] = hplNew(cRendererVitaForward, (this, apResources));
 #else
 			mvRenderers[eRenderer_Main] = hplNew(cRendererDeferred, (this, apResources));

@@ -32,7 +32,9 @@
 
 #include "impl/KeyboardSDL.h"
 #include "impl/MouseSDL.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_PS3)
+	#include "impl/LowLevelGraphicsRSX.h"
+#elif defined(HPL2_VITA)
 	#include "impl/LowLevelGraphicsVitaGxm.h"
 #elif !defined(HPL2_VULKAN_ONLY)
 	#include "impl/LowLevelGraphicsSDL.h"
@@ -78,7 +80,17 @@ namespace hpl {
 #endif
 		if(alHplSetupFlags & (eHplSetup_Screen | eHplSetup_Video))
 		{
-			if(SDL_Init( SDL_INIT_VIDEO | SDL_INIT_TIMER ) < 0) {
+#if defined(HPL2_PS3)
+			// The RSX backend owns the display directly through GCM, so SDL's
+			// PSL1GHT video driver must stay down. SDL still provides timers,
+			// pads, audio and threads.
+			// Pad and mouse are read natively (PS3NativeInput), so SDL's
+			// joystick driver stays down; it would consume the pad data.
+			const Uint32 lSDLSubsystems = SDL_INIT_TIMER | SDL_INIT_EVENTS;
+#else
+			const Uint32 lSDLSubsystems = SDL_INIT_VIDEO | SDL_INIT_TIMER;
+#endif
+			if(SDL_Init( lSDLSubsystems ) < 0) {
 				FatalError("Error Initializing Display: %s",SDL_GetError()); 
 				exit(1);
 			}
@@ -133,7 +145,9 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_PS3)
+		mpLowLevelGraphics = hplNew( cLowLevelGraphicsRSX,() );
+	#elif defined(HPL2_VITA)
 		(void)aApi;
 		mpLowLevelGraphics = hplNew( cLowLevelGraphicsVitaGxm,() );
 	#elif defined(HPL2_VULKAN_ONLY)

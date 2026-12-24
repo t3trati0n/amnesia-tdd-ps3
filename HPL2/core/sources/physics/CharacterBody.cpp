@@ -227,7 +227,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_PS3)
 	bool cCharacterBodyRay::BeforeIntersect(iPhysicsBody *pBody)
 	{
 		// OnIntersect unconditionally ignores these two body categories.

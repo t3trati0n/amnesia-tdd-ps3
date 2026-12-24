@@ -84,6 +84,13 @@ int main(int argc, char *argv[])
 	hpl::SetUpdateLogFile(_W("ux0:data/Amnesia/debug/hpl_update.log"));
 #endif
 #endif
+#if defined(HPL2_PS3)
+	// Log from the first line, before main_init.cfg names the save folder.
+	// The log moves to <save folder>/hpl.log once cLuxBase has set it up.
+	mkdir("/dev_hdd0/data/Amnesia", 0755);
+	hpl::SetLogFile(_W("/dev_hdd0/data/Amnesia/hpl_startup.log"));
+	hpl::Log("PS3 startup\n");
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
 	if(!std::setlocale(LC_CTYPE, "")) {
 		fprintf(stderr, "Can't set the specified locale! Check LANG, LC_CTYPE, LC_ALL.\n");
@@ -182,6 +189,11 @@ namespace hpl {
 			fprintf(mpFile, "%s", asMessage.c_str());
 			fflush(mpFile);
 		}
+#if defined(HPL2_PS3)
+		// Mirror to the TTY (RPCS3's TTY log, or ps3load's console).
+		fputs(asMessage.c_str(), stdout);
+		fflush(stdout);
+#endif
 	}
 
 	void cLogWriter::Clear()

@@ -256,6 +256,17 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_PS3)
+	void cFileSearcher::PS3AddPathsOfType(const tString& asExt, std::vector<std::string>& avPaths)
+	{
+		for(tFilePathMapIt it = m_mapFiles.begin(); it != m_mapFiles.end(); ++it)
+			if(cString::GetFileExt(it->first) == asExt)
+				avPaths.push_back(cString::To8Char(it->second.msPath));
+	}
+
+	//-----------------------------------------------------------------------
+#endif
+
 	const tWString& cFileSearcher::GetFilePath(const tString& asFileNameAndPath, int *apEqualCount)
 	{
 		tString sCanonicalQuery;

@@ -18,6 +18,7 @@
 #include "impl/VitaGxmForwardShaderSources.h"
 
 #include <cstring>
+#include <cstdio>
 #include <string>
 
 namespace hpl
@@ -2006,12 +2007,21 @@ return float4(linearColor,saturate(uSourceAlpha));
 					mvSources[i].append(gvSourcePieces[i].mpTail);
 				}
 
-				if(!SpecializeFixedOneLightVertex(
+#if defined(HPL2_PS3)
+				/* PS3 selects up to four direct lights per object and enables
+				 * normal and specular maps. The Vita one-light specialization
+				 * would silently drop lights two to four and both maps, so the
+				 * "fixed" solid and lit-decal programs keep the full source. */
+				const bool bFixedOneLight = false;
+#else
+				const bool bFixedOneLight = true;
+#endif
+				if(bFixedOneLight && !SpecializeFixedOneLightVertex(
 					mvSources[eUniqueSource_FixedSolidVertex]))
 				{
 					mvSources[eUniqueSource_FixedSolidVertex].clear();
 				}
-				if(!SpecializeFixedOneLightFragment(
+				if(bFixedOneLight && !SpecializeFixedOneLightFragment(
 					mvSources[eUniqueSource_FixedSolidFragment]))
 				{
 					mvSources[eUniqueSource_FixedSolidFragment].clear();
@@ -2035,8 +2045,8 @@ return float4(linearColor,saturate(uSourceAlpha));
 				{
 					mvSources[eUniqueSource_FixedSharedDiffuseAlphaFragment].clear();
 				}
-				if(!SpecializeFixedOneLightFragment(
-						mvSources[eUniqueSource_FixedLitDecalFragment]) ||
+				if((bFixedOneLight && !SpecializeFixedOneLightFragment(
+						mvSources[eUniqueSource_FixedLitDecalFragment])) ||
 					!SpecializeLitDecalAlphaCutoff(
 						mvSources[eUniqueSource_FixedLitDecalFragment]))
 				{
@@ -2070,10 +2080,18 @@ return float4(linearColor,saturate(uSourceAlpha));
 							mvSources[gvProgramSourceSlots[program][stage]];
 						const cVitaGxmForwardShaderSourceIdentity& identity =
 							gvExpectedIdentities[program][stage];
+#if defined(HPL2_PS3)
+						/* PS3 compiles this exact text offline and keys its
+						 * catalog by the text's own hash, so the Vita GXM
+						 * cache identities do not apply. */
+						(void)identity;
+						mbValid[program][stage] = !source.empty();
+#else
 						mbValid[program][stage] =
 							source.size() == identity.mlSourceSize &&
 							VitaGxmForwardShaderSourceFnv1a64(source.data(),
 								source.size()) == identity.mlFnv1a64;
+#endif
 					}
 				}
 			}
@@ -2143,7 +2161,639 @@ return float4(linearColor,saturate(uSourceAlpha));
 			gvExpectedIdentities[programIndex][stageIndex];
 		aView.mpSource = source.c_str();
 		aView.mlSourceSize = source.size();
+#if defined(HPL2_PS3)
+		(void)identity;
+		aView.mlExpectedFnv1a64 = VitaGxmForwardShaderSourceFnv1a64(
+			source.data(), source.size());
+#else
 		aView.mlExpectedFnv1a64 = identity.mlFnv1a64;
+#endif
 		return true;
 	}
+
+#if defined(HPL2_PS3)
+	namespace
+	{
+		bool RemoveBlock(std::string& asSource, const char *apHead)
+		{
+			/* Remove "<head>\n{ ... }\n" where the body holds no nested braces. */
+			const std::string::size_type start = asSource.find(apHead);
+			if(start == std::string::npos) return false;
+			const std::string::size_type open = asSource.find('{', start);
+			const std::string::size_type close = asSource.find('}', open);
+			if(open == std::string::npos || close == std::string::npos) return false;
+			if(asSource.find('{', open + 1) < close) return false;
+			std::string::size_type end = close + 1;
+			if(end < asSource.size() && asSource[end] == '\n') ++end;
+			asSource.erase(start, end - start);
+			return true;
+		}
+
+		bool BuildPs3SolidVariant(std::string& asSource, int alLights,
+			bool abMaps)
+		{
+			if(!abMaps)
+			{
+				if(!RemoveBlock(asSource, "if(uHasNormal>0.5)\n{")) return false;
+				if(!RemoveBlock(asSource, "if(uHasSpecular>0.5)\n{")) return false;
+			}
+			for(int i = 0; i < 4; ++i)
+			{
+				char sGate[64];
+				snprintf(sGate, sizeof(sGate),
+					"if(uActiveLightCount>%d.5)light%d=", i, i);
+				const std::string::size_type at = asSource.find(sGate);
+				if(at == std::string::npos) return false;
+				if(i < alLights)
+				{
+					/* Always evaluated: drop only the gate. */
+					char sKeep[32];
+					snprintf(sKeep, sizeof(sKeep), "light%d=", i);
+					asSource.replace(at, std::strlen(sGate), sKeep);
+				}
+				else
+				{
+					const std::string::size_type end = asSource.find(';', at);
+					if(end == std::string::npos) return false;
+					asSource.erase(at, end + 1 - at);
+				}
+			}
+			return true;
+		}
+
+		struct cPs3SolidVariants
+		{
+			std::string mvSources[kPs3SolidVariantLights][2];
+			cPs3SolidVariants()
+			{
+				cVitaGxmForwardShaderSourceView base;
+				if(!VitaGxmGetForwardShaderSource(eVitaGxmForwardProgram_Solid,
+					eVitaGxmForwardStage_Fragment, base)) return;
+				for(int l = 0; l < kPs3SolidVariantLights; ++l)
+					for(int m = 0; m < 2; ++m)
+					{
+						std::string source(base.mpSource, base.mlSourceSize);
+						if(BuildPs3SolidVariant(source, l, m != 0))
+							mvSources[l][m] = source;
+					}
+			}
+		};
+	}
+
+	/* No pow() here: cgcomp expands it with a temporary register that can land on
+	 * a live half register (ps3/tools/check_fp_registers.py looks for that). */
+	static const char *gsPs3FastSolidSource = R"CG(
+void main(float4 pixel : WPOS,
+	
+	float2 uv : TEXCOORD0,
+	float3 vp : TEXCOORD1,
+	float3 vn : TEXCOORD2,
+	float3 vt : TEXCOORD3,
+	float3 vb : TEXCOORD4,
+	half4 vc : TEXCOORD5,
+	uniform sampler2D uDiffuseMap : TEXUNIT0,
+	uniform sampler2D uNormalMap : TEXUNIT1,
+	uniform sampler2D uSpecularMap : TEXUNIT2,
+	uniform sampler2D uAuxMap : TEXUNIT3,
+	uniform float uHasNormal,
+	uniform float uIlluminationAmount,
+	uniform float3 uBoxAmbient,
+	uniform float2 uFogStartLength,
+	uniform float4 uFogColor,
+	uniform float uFogFalloff,
+	uniform float4 uLightPositionRadius0,
+	uniform float4 uLightPositionRadius1,
+	uniform float4 uLightPositionRadius2,
+	uniform float4 uLightPositionRadius3,
+	uniform float4 uLightColor0,
+	uniform float4 uLightColor1,
+	uniform float4 uLightColor2,
+	uniform float4 uLightColor3,
+	uniform float4 uLightDirectionCone0,
+	uniform float4 uLightDirectionCone1,
+	uniform float4 uLightDirectionCone2,
+	uniform float4 uLightDirectionCone3,
+	uniform float4 uPs3FalloffScale,
+	uniform float4 uPs3FalloffBias,
+	uniform float4 uPs3SpecularAlpha,
+	uniform float uPs3Lantern,
+	uniform sampler2D uGoboMap : TEXUNIT4,
+	uniform float4 uPs3GoboX,
+	uniform float4 uPs3GoboY,
+	uniform float4 uPs3GoboW,
+	uniform sampler2D uShadowMap : TEXUNIT5,
+	uniform float4 uPs3GoboZ,
+	uniform sampler2D uAlphaMap : TEXUNIT6,
+	out half4 color : COLOR)
+{
+	/* KIND 1: holes, 2: glow, 3: decal, 4: holes and glow. */
+#if KIND == 4
+	if(tex2D(uAlphaMap, uv).a < 0.5) discard;
+#endif
+#if KIND == 1
+	if(tex2D(uAuxMap, uv).a < 0.5) discard;
+#endif
+	half4 diffuse = tex2D(uDiffuseMap, uv) * vc;
+#if KIND == 3
+	if(diffuse.a < 0.01) discard;
+#endif
+	half3 light = uBoxAmbient;
+#if LIGHTS > 0
+	half3 n = normalize((half3)vn);
+#if MAPS > 0
+	half3 vertexNormal = n;
+	half3 t = tex2D(uNormalMap, uv).xyz * 2 - 1;
+#if MAPS > 1
+	t = lerp(half3(0, 0, 1), t, uHasNormal);
+#endif
+	n = normalize((half3)(t.x * vt + t.y * vb + t.z * vn));
+	half3 n0 = lerp(n, vertexNormal, uPs3Lantern);
+#else
+	half3 n0 = n;
+#endif
+	float4 dd = 1;
+	half4 ndl = 0;
+	half4 cone = 0;
+#if MAPS > 1
+	half3 eye = normalize((half3)-vp);
+	/* In full precision, and safe when the light is right behind the surface:
+	 * the power goes up to 1025, which turns the rounding of half vectors
+	 * into highlights that jump between nothing and white. */
+	float4 ndh = 0;
+#define SPECULAR(c, nn) { float3 hv = (float3)l + (float3)eye; float3 nf = nn; \
+	ndh.c = saturate(dot(nf, hv) * rsqrt(max(dot(hv, hv) * dot(nf, nf), 0.0001))); }
+#else
+#define SPECULAR(c, nn)
+#endif
+#if SPOT
+#define DIRECTION(c) float3 l = d * rsqrt(dd.c);
+#define CONE(i, c) cone.c = saturate(dot(float4(l, 1), uLightDirectionCone##i));
+#else
+#define DIRECTION(c) half3 l = normalize((half3)d);
+#define CONE(i, c)
+#endif
+#define LIGHT(i, c, nn) { \
+	float3 d = uLightPositionRadius##i.xyz - vp; \
+	dd.c = dot(d, d); \
+	DIRECTION(c) \
+	ndl.c = saturate(dot(nn, l)); \
+	CONE(i, c) \
+	SPECULAR(c, nn) }
+	LIGHT(0, x, n0)
+#if LIGHTS > 1
+	LIGHT(1, y, n)
+#endif
+#if LIGHTS > 2
+	LIGHT(2, z, n)
+#endif
+#if LIGHTS > 3
+	LIGHT(3, w, n)
+#endif
+	half4 p = saturate(dd * uPs3FalloffScale + uPs3FalloffBias);
+	half4 att = ((p - 1.5) * p - 0.5) * p + 1;
+#if SPOT
+	att *= ((cone - 1.5) * cone - 0.5) * cone + 1;
+#endif
+	half4 w = ndl * att;
+	half3 color0 = uLightColor0.rgb;
+	half3 color1 = uLightColor1.rgb;
+	half3 color2 = uLightColor2.rgb;
+	half3 color3 = uLightColor3.rgb;
+#if SPOT >= 2
+	/* The last light shines through a picture (2, 4) or casts shadows (3, 4). */
+	float4 vp1 = float4(vp, 1);
+	float goboW = dot(uPs3GoboW, vp1);
+	float2 goboXy = float2(dot(uPs3GoboX, vp1), dot(uPs3GoboY, vp1));
+#if SPOT == 3
+	half3 gobo = 1;
+#else
+	float2 goboUv = goboXy / goboW;
+	half2 inside = (half2)(abs(goboUv - 0.5) < 0.5);
+	half3 gobo = tex2D(uGoboMap, goboUv).rgb * (inside.x * inside.y * (half)(goboW > 0));
+#endif
+#if SPOT >= 3
+	/* The top row of a rendered picture comes first. */
+	gobo *= (half)tex2Dproj(uShadowMap, float4(goboXy.x, goboW - goboXy.y, dot(uPs3GoboZ, vp1), goboW)).x;
+#endif
+#if LIGHTS == 1
+	color0 *= gobo;
+#elif LIGHTS == 2
+	color1 *= gobo;
+#elif LIGHTS == 3
+	color2 *= gobo;
+#else
+	color3 *= gobo;
+#endif
+#endif
+	light += color0 * w.x;
+#if LIGHTS > 1
+	light += color1 * w.y;
+#endif
+#if LIGHTS > 2
+	light += color2 * w.z;
+#endif
+#if LIGHTS > 3
+	light += color3 * w.w;
+#endif
+#endif
+	half3 c = diffuse.rgb * light;
+#if LIGHTS > 0 && MAPS > 1
+	half2 s = tex2D(uSpecularMap, uv).rg;
+	float power = exp2(s.g * 10) + 1;
+	half4 h = (half4)exp2(log2(max(ndh, 0.0001)) * power) * att * uPs3SpecularAlpha * (half4)(ndl > 0);
+	half3 highlight = color0 * h.x;
+#if LIGHTS > 1
+	highlight += color1 * h.y;
+#endif
+#if LIGHTS > 2
+	highlight += color2 * h.z;
+#endif
+#if LIGHTS > 3
+	highlight += color3 * h.w;
+#endif
+	c += highlight * s.r;
+#endif
+#if KIND == 2 || KIND == 4
+	c += (half3)tex2D(uAuxMap, uv).rgb * uIlluminationAmount;
+#endif
+	float fog = exp2(log2(saturate(vp.z * uFogStartLength.x + uFogStartLength.y)) * uFogFalloff);
+	/* Less than one step of the target, in a fixed pattern: without it the
+	 * darkest steps show as bands after the gamma curve. */
+	half grain = (half)((frac(dot(pixel.xy, float2(0.5, 0.25))) - 0.5) * 0.0039);
+	color.rgb = lerp(c, uFogColor.rgb, (half)fog * uFogColor.a) + grain;
+	color.a = diffuse.a;
+}
+)CG";
+
+	static const char *gsPs3FastEffectSource = R"CG(
+#if PROGRAM == 0
+/* Translucent and unlit decals. VARIANT: blend mode 1-5, +8 with fog,
+ * +16 for smoke that fades out where it meets something solid. */
+void main(float2 uv : TEXCOORD0,
+#if VARIANT >= 8
+	float3 vp : TEXCOORD1,
+#endif
+#if VARIANT & 16
+	uniform sampler2D uDepthMap : TEXUNIT1,
+	uniform float4 uAoDepth,	/* one over the distance = dot(bytes, xyz) + w */
+	uniform float4 uProjection,
+#endif
+#if VARIANT & 8
+	uniform float2 uFogStartLength,
+	uniform float uFogFalloff,
+	uniform float uFogDensity,
+#endif
+	half4 vc : TEXCOORD2,
+	uniform sampler2D uDiffuseMap : TEXUNIT0,
+	uniform float uAlpha,
+	out half4 color : COLOR)
+{
+	half4 c = tex2D(uDiffuseMap, uv) * vc;
+	half a = uAlpha;
+#if VARIANT & 16
+	float2 screen = vp.xy / vp.z * uProjection.xy + uProjection.zw;
+	float solid = 1 / (dot(floor(tex2D(uDepthMap, screen).arg * 255 + 0.5), uAoDepth.xyz * (1.0 / 255)) + uAoDepth.w);
+	a *= (half)saturate((solid + vp.z) * 4);
+#endif
+#if VARIANT & 8
+	/* x is the scale and y the bias of the linear fog. */
+	a *= 1 - (half)pow(saturate(vp.z * uFogStartLength.x + uFogStartLength.y), uFogFalloff) * uFogDensity;
+#endif
+#if (VARIANT & 7) == 1
+	c.rgb *= a;
+#elif (VARIANT & 7) == 2
+	c.rgb = lerp(half3(1, 1, 1), c.rgb, a);
+#elif (VARIANT & 7) == 3
+	c.rgb = lerp(half3(0.5, 0.5, 0.5), c.rgb, a);
+#elif (VARIANT & 7) == 4
+	c.a *= a;
+#else
+	c *= a;
+#endif
+	color = c;
+}
+#elif PROGRAM == 1
+/* Upscale to the display with gamma. VARIANT: 0 none, 1 exponent up to 1,
+ * 2 up to 2, 3 up to 3, 4 up to 4; uBlend goes between the two curves. */
+half4 main(float2 uv : TEXCOORD0,
+	uniform sampler2D uSceneMap : TEXUNIT0,
+	uniform float uBlend) : COLOR
+{
+	half4 c = tex2D(uSceneMap, uv);
+#if VARIANT == 1
+	c.rgb = lerp(sqrt(c.rgb), c.rgb, (half)uBlend);
+#elif VARIANT == 2
+	c.rgb = lerp(c.rgb, c.rgb * c.rgb, (half)uBlend);
+#elif VARIANT == 3
+	half3 s = c.rgb * c.rgb;
+	c.rgb = lerp(s, s * c.rgb, (half)uBlend);
+#elif VARIANT == 4
+	half3 s = c.rgb * c.rgb;
+	c.rgb = lerp(s * c.rgb, s * s, (half)uBlend);
+#endif
+	return c;
+}
+#elif PROGRAM == 4
+/* Water, after the game's own water_surface_frag.glsl. What lies behind it is
+ * read from a copy of the scene. VARIANT bits: 1 fog, 2 reflection. The game
+ * renders the world again for its reflection; here it is looked up in the
+ * same copy, where a ray of fixed length ends. */
+void main(float2 uv : TEXCOORD0,
+	float3 vp : TEXCOORD1,
+	uniform sampler2D uDiffuseMap : TEXUNIT0,
+	uniform sampler2D uNormalMap : TEXUNIT1,
+	uniform sampler2D uBehindMap : TEXUNIT2,
+	uniform float4 uWaves,
+	uniform float4 uProjection,
+	uniform float2 uBehindMax,
+#if VARIANT & 1
+	uniform float2 uFogStartLength,
+	uniform float uFogFalloff,
+	uniform float4 uFogColor,
+#endif
+#if VARIANT & 2
+	uniform float3 uUp,
+	uniform float4 uFresnel,
+#endif
+	out half4 color : COLOR)
+{
+	/* uWaves: time, amplitude, frequency, refraction scale */
+	float2 uv1 = uv + uWaves.x * 0.01;
+	uv1.x += sin(uWaves.x * 0.8 + uv1.y * uWaves.z) * uWaves.y;
+	uv1.y += sin(uWaves.x * 0.8 + uv1.x * uWaves.z) * uWaves.y;
+	float2 uv2 = uv - uWaves.x * 0.012;
+	uv2.x += sin(uWaves.x * -2.6 + uv2.y * uWaves.z * 1.2) * uWaves.y * 0.75;
+	uv2.y += sin(uWaves.x * -2.6 + uv2.x * uWaves.z * 1.2) * uWaves.y * 0.75;
+	float3 n = normalize((tex2D(uNormalMap, uv1).xyz - 0.5) * 0.7 +
+		(tex2D(uNormalMap, uv2).xyz - 0.5) * 0.3);
+	half3 surface = tex2D(uDiffuseMap, uv1).rgb;
+
+	float invZ = 1 / vp.z;
+	float2 ripple = n.xy * uProjection.zw * (2 * uWaves.w * max(invZ, -2.0));
+	float2 behind = vp.xy * invZ * uProjection.xy + uProjection.zw + ripple;
+	half3 c = tex2D(uBehindMap, clamp(behind, 0, uBehindMax)).rgb * surface;
+#if VARIANT & 2
+	/* uFresnel: bias, power, fade over distance (scale, bias) */
+	float3 eye = normalize(vp);
+	float facing = dot(eye, uUp);
+	float3 hit = vp + (eye - uUp * (2 * facing)) * 3;
+	float2 mirror = hit.xy / min(hit.z, -0.05) * uProjection.xy + uProjection.zw + ripple;
+	float fresnel = uFresnel.x + (1 - uFresnel.x) *
+		exp2(uFresnel.y * log2(saturate(1 - abs(facing)) + 0.0001));
+	fresnel *= saturate(vp.z * uFresnel.z + uFresnel.w);
+	/* Nothing is known past the edges of the picture. */
+	float2 edge = saturate((1 - abs(mirror / uProjection.zw - 1)) * 5);
+	fresnel *= edge.x * edge.y * saturate(-hit.z * 2);
+	c += tex2D(uBehindMap, clamp(mirror, 0, uBehindMax)).rgb * (half)fresnel;
+#else
+	half light = saturate(dot(n, float3(0.57735, 0.57735, 0.57735)));
+	half shine = light * light;
+	shine *= shine;
+	shine *= shine;
+	c = c * (light * 0.5h + 0.5h) + shine * shine;
+#endif
+#if VARIANT & 1
+	float fog = exp2(log2(saturate(vp.z * uFogStartLength.x + uFogStartLength.y)) * uFogFalloff);
+	c = lerp(c, uFogColor.rgb, (half)fog * uFogColor.a);
+#endif
+	color = half4(c, 1);
+}
+#else
+float2 Distort(float2 source, sampler2D amp0, sampler2D amp1, sampler2D zoomMap,
+	float2 texel, float2 timeBlend, float2 alpha)
+{
+	float2 uv = source;
+	half3 amp = lerp((half3)tex2D(amp0, source).rgb, (half3)tex2D(amp1, source).rgb, (half)timeBlend.y);
+	half3 zoom = tex2D(zoomMap, source).rgb;
+	float aspect = texel.x / texel.y;
+	uv += (zoom.xy - 0.5) * (1.2 * zoom.z * alpha.y) * float2(aspect, 1);
+	float2 sinUv = float2(uv.x / aspect, uv.y) * 0.6;
+	uv.x += sin(timeBlend.x + sinUv.y) * amp.x * (alpha.x * 0.04 * aspect);
+	uv.y += sin(timeBlend.x + sinUv.x * 1.83) * amp.y * (alpha.x * 0.04);
+	return uv;
+}
+#if PROGRAM == 5
+#if VARIANT == 2
+/* The depth as it is, for the SPUs. */
+half4 main(float2 uv : TEXCOORD0, uniform sampler2D uSceneMap : TEXUNIT0) : COLOR
+{
+	return tex2D(uSceneMap, uv);
+}
+#elif VARIANT == 0
+/* Finds corners and creases from depth alone. One over the distance is linear
+ * across any flat surface on the screen, so where the middle of two opposite
+ * points is nearer than the point between them, there is a corner. */
+float Near(sampler2D aMap, float2 aUv, float4 aDepth)
+{
+	/* The RSX returns bytes with small errors: back to whole numbers first,
+	 * or there are lines wherever the highest byte changes. */
+	return dot(floor(tex2D(aMap, aUv).arg * 255 + 0.5), aDepth.xyz * (1.0 / 255)) + aDepth.w;
+}
+float Corner(sampler2D aMap, float2 aUv, float2 aStep, float4 aTexel, float4 aDepth,
+	float aNear, float aScale)
+{
+	float2 offset = floor(aStep + 0.5) * aTexel.xy;
+	float bend = (Near(aMap, aUv + offset, aDepth) + Near(aMap, aUv - offset, aDepth)) * 0.5 - aNear;
+	/* In sizes of the radius. Far more means something in front instead. */
+	bend = bend * aScale;
+	return saturate(bend * 3 - 0.06) * saturate(2 - bend * 2);
+}
+half4 main(float2 uv : TEXCOORD0,
+	uniform sampler2D uSceneMap : TEXUNIT0,
+	uniform float4 uAoTexel,	/* texel, size */
+	uniform float4 uAoDepth,	/* one over the distance = dot(bytes, xyz) + w */
+	uniform float4 uAoRadius	/* radius in pixels at 1 m, 1 / radius, fade scale, fade bias */
+	) : COLOR
+{
+	float2 pixel = floor(uv * uAoTexel.zw);
+	float2 middle = (pixel + 0.5) * uAoTexel.xy;
+	float close = Near(uSceneMap, middle, uAoDepth);
+	float away = 1 / close;
+	float angle = frac(dot(floor(pixel * 0.5), float2(0.25, 0.4375))) * 3.14159;
+	float2 turn;
+	sincos(angle, turn.y, turn.x);
+	turn *= clamp(uAoRadius.x * close, 4, 90);
+	float2 side = float2(-turn.y, turn.x);
+	/* Bends are measured away from the surface, not along the view, or walls
+	 * seen from the side would darken for the smallest dent. */
+	float2 slope = float2(ddx(close), ddy(close)) * (uAoRadius.x * uAoRadius.y * 360 * uAoTexel.y);
+	float scale = away * uAoRadius.y * rsqrt(dot(slope, slope) + close * close);
+	float sum = Corner(uSceneMap, middle, turn, uAoTexel, uAoDepth, close, scale) +
+		Corner(uSceneMap, middle, side * 0.7, uAoTexel, uAoDepth, close, scale) +
+		Corner(uSceneMap, middle, (turn + side) * 0.3, uAoTexel, uAoDepth, close, scale) +
+		Corner(uSceneMap, middle, (turn - side) * 0.6, uAoTexel, uAoDepth, close, scale);
+	return 1 - sum * 0.25 * saturate(away * uAoRadius.z + uAoRadius.w);
+}
+#else
+half4 main(float4 pixel : WPOS,
+	float2 uv : TEXCOORD0,
+	uniform sampler2D uSceneMap : TEXUNIT0,
+	uniform float4 uAoTexel,
+	uniform float4 uAoRadius	/* x: strength */
+	) : COLOR
+{
+	half open = (tex2D(uSceneMap, uv + uAoTexel.xy).x + tex2D(uSceneMap, uv - uAoTexel.xy).x +
+		tex2D(uSceneMap, uv + uAoTexel.xy * float2(1, -1)).x +
+		tex2D(uSceneMap, uv + uAoTexel.xy * float2(-1, 1)).x) * 0.25;
+	half dark = (1 - open) * (half)uAoRadius.x;
+	/* Fine noise below one step of the target: near black, the few steps
+	 * left would show as streaks after the gamma curve. */
+	half grain = (half)(frac(dot(pixel.xy, float2(0.25, 0.5))) * 0.0029) * saturate(dark * 6);
+	return half4(grain.xxx, dark);
+}
+#endif
+#elif PROGRAM == 2
+#if VARIANT & 32
+/* Smooths along edges, after FXAA by Timothy Lottes. Brightness is judged as
+ * the eye does after the gamma curve, as most of the game is dark. */
+half3 SmoothEdges(sampler2D aMap, float2 aUv, float2 aTexel)
+{
+	const half3 weights = half3(0.3, 0.59, 0.11);
+	float4 corner;
+	corner.x = dot(tex2D(aMap, aUv + aTexel * float2(-0.75, -0.75)).rgb, weights);
+	corner.y = dot(tex2D(aMap, aUv + aTexel * float2(0.75, -0.75)).rgb, weights);
+	corner.z = dot(tex2D(aMap, aUv + aTexel * float2(-0.75, 0.75)).rgb, weights);
+	corner.w = dot(tex2D(aMap, aUv + aTexel * float2(0.75, 0.75)).rgb, weights);
+	half3 plain = tex2D(aMap, aUv).rgb;
+	float middle = dot(plain, weights);
+	float darkest = min(middle, min(min(corner.x, corner.y), min(corner.z, corner.w)));
+	float brightest = max(middle, max(max(corner.x, corner.y), max(corner.z, corner.w)));
+	float2 dir;
+	dir.x = (corner.z + corner.w) - (corner.x + corner.y);
+	dir.y = (corner.x + corner.z) - (corner.y + corner.w);
+	float least = min(abs(dir.x), abs(dir.y)) + dot(corner, 0.03) + 0.001;
+	dir = clamp(dir / least, -8, 8) * aTexel;
+	half3 close = (tex2D(aMap, aUv - dir * 0.166667).rgb + tex2D(aMap, aUv + dir * 0.166667).rgb) * 0.5;
+	half3 wide = close * 0.5 + (tex2D(aMap, aUv - dir * 0.5).rgb + tex2D(aMap, aUv + dir * 0.5).rgb) * 0.25;
+	float level = dot(wide, weights);
+	half3 result = (level < darkest || level > brightest) ? close : wide;
+	return (brightest - darkest) * 8 > brightest + 0.02 ? result : plain;
+}
+#endif
+/* Screen effects on the scene buffer. VARIANT bits: 1 distortion, 2 radial
+ * blur, 4 sepia, 8 the gamma curve for exponents up to 1, 16 bloom, as in the
+ * game's own posteffect_bloom_add_frag.glsl, 32 smooth edges. The edge clamps come
+ * from the texture wrap mode. */
+half4 main(float2 uv : TEXCOORD0,
+	uniform sampler2D uSceneMap : TEXUNIT0,
+	uniform sampler2D uAmpMap0 : TEXUNIT1,
+	uniform sampler2D uAmpMap1 : TEXUNIT2,
+	uniform sampler2D uZoomMap : TEXUNIT3,
+	uniform sampler2D uSepiaMap : TEXUNIT4,
+	uniform sampler2D uBloomMap : TEXUNIT5,
+	uniform float2 uSceneTexel,
+	uniform float2 uDistortionTimeBlend,
+	uniform float2 uDistortionAlpha,
+	uniform float2 uSceneSize,
+	uniform float2 uRadial,
+	uniform float uBlend,
+	uniform float uSepiaAmount) : COLOR
+{
+	float2 center = uv;
+#if VARIANT & 1
+	center = Distort(uv, uAmpMap0, uAmpMap1, uZoomMap, uSceneTexel, uDistortionTimeBlend, uDistortionAlpha);
+#endif
+#if VARIANT & 32
+	half3 c = SmoothEdges(uSceneMap, center, uSceneTexel);
+#else
+	half3 c = tex2D(uSceneMap, center).rgb;
+#endif
+#if VARIANT & 16
+	half3 bloom = tex2D(uBloomMap, center).rgb;
+	c += bloom * bloom * dot(bloom, half3(0.3, 0.58, 0.12));
+#endif
+#if VARIANT & 2
+	/* step = direction to the middle * max(0, distance - start) * size */
+	float2 toMiddle = 0.5 - uv;
+	float2 pixels = toMiddle * uSceneSize;
+	float2 blur = toMiddle * max(0, uRadial.x - uRadial.y * rsqrt(max(dot(pixels, pixels), 0.0001)));
+	c = c * 0.4545454545 + ((half3)tex2D(uSceneMap, center - blur).rgb +
+		(half3)tex2D(uSceneMap, center + blur).rgb) * 0.2727272727;
+#endif
+#if VARIANT & 4
+	half3 sepia = half3(tex2D(uSepiaMap, float2(c.x, 0.5)).x, tex2D(uSepiaMap, float2(c.y, 0.5)).y,
+		tex2D(uSepiaMap, float2(c.z, 0.5)).z);
+	c = lerp(c, sepia, (half)uSepiaAmount);
+#endif
+#if VARIANT & 8
+	c = lerp(sqrt(c), c, (half)uBlend);
+#endif
+	return half4(c, 1);
+}
+#else
+/* Image trail accumulation. VARIANT 1: with distortion. */
+half4 main(float2 uv : TEXCOORD0,
+	uniform sampler2D uSceneMap : TEXUNIT0,
+	uniform sampler2D uAmpMap0 : TEXUNIT1,
+	uniform sampler2D uAmpMap1 : TEXUNIT2,
+	uniform sampler2D uZoomMap : TEXUNIT3,
+	uniform float2 uSceneTexel,
+	uniform float2 uDistortionTimeBlend,
+	uniform float2 uDistortionAlpha,
+	uniform float uSourceAlpha) : COLOR
+{
+	float2 center = uv;
+#if VARIANT & 1
+	center = Distort(uv, uAmpMap0, uAmpMap1, uZoomMap, uSceneTexel, uDistortionTimeBlend, uDistortionAlpha);
+#endif
+	return half4(tex2D(uSceneMap, center).rgb, uSourceAlpha);
+}
+#endif
+#endif
+)CG";
+
+	bool VitaGxmGetPs3FastEffectSource(int alEffect, int alVariant,
+		const char **appSource, size_t *aplSize)
+	{
+		static const int vVariants[ePs3FastEffect_Count] = { 30, 5, 64, 2, 4, 3 };
+		if(alEffect < 0 || alEffect >= ePs3FastEffect_Count || alVariant < 0 ||
+			alVariant >= vVariants[alEffect]) return false;
+		if(alEffect == ePs3FastEffect_Translucent &&
+			((alVariant & 7) < 1 || (alVariant & 7) > 5)) return false;
+		static std::string vSources[ePs3FastEffect_Count][kPs3FastEffectVariants];
+		std::string& source = vSources[alEffect][alVariant];
+		if(source.empty())
+		{
+			char sDefines[64];
+			snprintf(sDefines, sizeof(sDefines),
+				"#define PROGRAM %d\n#define VARIANT %d\n", alEffect, alVariant);
+			source = std::string(sDefines) + gsPs3FastEffectSource;
+		}
+		*appSource = source.c_str();
+		*aplSize = source.size();
+		return true;
+	}
+
+	bool VitaGxmGetPs3FastSolidSource(int alLights, int alMaps, int alSpot,
+		int alKind, const char **appSource, size_t *aplSize)
+	{
+		if(alLights < 0 || alLights > 4 || alMaps < 0 || alMaps > 2 ||
+			alSpot < 0 || alSpot > 4 || alKind < 0 || alKind > 4) return false;
+		static std::string vSources[5][3][5][5];
+		std::string& source = vSources[alLights][alMaps][alSpot][alKind];
+		if(source.empty())
+		{
+			char sDefines[96];
+			snprintf(sDefines, sizeof(sDefines),
+				"#define LIGHTS %d\n#define MAPS %d\n#define SPOT %d\n#define KIND %d\n",
+				alLights, alMaps, alSpot, alKind);
+			source = std::string(sDefines) + gsPs3FastSolidSource;
+		}
+		*appSource = source.c_str();
+		*aplSize = source.size();
+		return true;
+	}
+
+	bool VitaGxmGetPs3SolidVariantSource(int alLights, bool abMaps,
+		const char **appSource, size_t *aplSize)
+	{
+		static const cPs3SolidVariants variants;
+		if(alLights < 0 || alLights >= kPs3SolidVariantLights) return false;
+		const std::string& source = variants.mvSources[alLights][abMaps ? 1 : 0];
+		if(source.empty()) return false;
+		*appSource = source.c_str();
+		*aplSize = source.size();
+		return true;
+	}
+#endif
 }

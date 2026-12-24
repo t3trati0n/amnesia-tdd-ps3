@@ -22,6 +22,9 @@
 #include "engine/Updateable.h"
 #include "system/LowLevelSystem.h"
 #include "system/Platform.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 namespace hpl {
 
@@ -108,6 +111,9 @@ namespace hpl {
 				//Log("'%s'\n", pUpdateable->GetName().c_str());
 
 				START_TIMING_EX(pUpdateable->GetName().c_str(),game)
+#if defined(HPL2_PS3)
+				cPS3ProfScope ps3Prof(pUpdateable->GetName().c_str());
+#endif
 				pUpdateable->RunMessage(aMessage, afX);
 				STOP_TIMING(game)
 			}
@@ -122,6 +128,9 @@ namespace hpl {
 					//Log("'%s'\n", pUpdateable->GetName().c_str());
 
 					START_TIMING_EX(pUpdateable->GetName().c_str(),game)
+#if defined(HPL2_PS3)
+					cPS3ProfScope ps3Prof(pUpdateable->GetName().c_str());
+#endif
 					pUpdateable->RunMessage(aMessage, afX);	
 					STOP_TIMING(game)
 					

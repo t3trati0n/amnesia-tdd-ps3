@@ -1034,7 +1034,7 @@ void __stdcall cLuxScriptHandler::StartDemoEnd()
 
 void __stdcall cLuxScriptHandler::AutoSave()
 {
-	gpBase->mpSaveHandler->AutoSave();
+	gpBase->mpSaveHandler->AutoSave(true);
 }
 
 //-----------------------------------------------------------------------
@@ -1357,7 +1357,9 @@ void __stdcall cLuxScriptHandler::PlayGuiSound(string& asSoundEntFile, float afV
 	else
 	{
 		cSoundHandler *pSoundHandler = gpBase->mpEngine->GetSound()->GetSoundHandler();
-#if defined(HPL2_VITA)
+#if defined(HPL2_PS3)
+		pSoundHandler->PS3PlayGuiWhenReady(asSoundEntFile, false, afVolume);
+#elif defined(HPL2_VITA)
 		const bool bOggFile = cString::ToLowerCase(sExt) == "ogg";
 		if(VitaShouldStreamDirectSound(bOggFile))
 			pSoundHandler->PlayGuiStream(asSoundEntFile,false, afVolume);

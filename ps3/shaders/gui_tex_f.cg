@@ -1,0 +1,8 @@
+// Textured GUI: texture times vertex colour (GL_MODULATE). Alpha test is
+// the RSX's fixed-function test, set from SetAlphaTestFunc.
+float4 main(float4 vColor : COLOR0,
+            float4 vTexCoord0 : TEXCOORD0,
+            uniform sampler2D uTexture : TEXUNIT0) : COLOR
+{
+	return tex2D(uTexture, vTexCoord0.xy) * vColor;
+}

@@ -1099,6 +1099,17 @@ void cLuxEffect_PlayVoice::Update(float afTimeStep)
 	}
 
     cLuxVoiceData& voiceData = mlstVoices.front();
+#if defined(HPL2_PS3)
+	// Opened in the background; ask for both files at once.
+	{
+		cSoundManager *pSoundManager = gpBase->mpEngine->GetResources()->GetSoundManager();
+		const bool bVoiceReady = voiceData.msVoiceFile == "" ||
+			pSoundManager->PS3SoundReadyToPlay(voiceData.msVoiceFile, true);
+		const bool bEffectReady = voiceData.msEffectFile == "" ||
+			pSoundManager->PS3SoundReadyToPlay(voiceData.msEffectFile, true);
+		if(!bVoiceReady || !bEffectReady) return;
+	}
+#endif
 	
 	//////////////////////
 	//GUI sound

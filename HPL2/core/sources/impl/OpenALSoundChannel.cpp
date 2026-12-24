@@ -18,6 +18,10 @@
  */
 
 #include "impl/OpenALSoundChannel.h"
+#if defined(HPL2_PS3)
+#include "impl/OpenALPS3FileCache.h"
+#include "math/Math.h"
+#endif
 #include "impl/OpenALSoundData.h"
 #include "resources/SoundManager.h"
 
@@ -36,7 +40,7 @@ namespace hpl {
 	{
 		mlChannel = alChannel;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbVitaSpeedApplied = false;
 		mbVitaVolumeApplied = false;
 		mbVitaPositionApplied = true;
@@ -59,14 +63,21 @@ namespace hpl {
 			mfVelocity[i] = 0;
 		}
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbVitaPositionApplied = OAL_Source_TrySetAttributes(
 			mlChannel, mfPosition, mfVelocity);
 		mbVitaVelocityApplied = mbVitaPositionApplied;
 #else
 		OAL_Source_SetAttributes ( mlChannel, mfPosition, mfVelocity );
 #endif
+#if defined(HPL2_PS3)
+		// Filtering is never switched on, and setting the type waits for the
+		// updater thread, which has just started to fill a new stream.
+		mfPS3SeekTo = -1;
+		mfPS3ElapsedTime = 0;
+#else
 		OAL_Source_SetFilterType(mlChannel, eOALFilterType_LowPass);
+#endif
 //		SetAffectedByEnv(true);
 //		SetFilterGainHF(0.01f);
 		
@@ -78,13 +89,27 @@ namespace hpl {
 
 	cOpenALSoundChannel::~cOpenALSoundChannel()
 	{
+#if defined(HPL2_PS3)
+		PS3StopSource();
+#else
 		if(mlChannel>=0)
 			OAL_Source_Stop ( mlChannel );
+#endif
 
 		DestroyData();
 	}
 
-#ifdef HPL2_VITA
+#if defined(HPL2_PS3)
+	void cOpenALSoundChannel::PS3StopSource()
+	{
+		// A busy source is a stream being refilled: the worker waits for it.
+		if(mlChannel >= 0 && !OAL_Source_TryStop(mlChannel))
+			PS3SoundRelease(mlChannel, NULL);
+		mlChannel = -1;
+	}
+#endif
+
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 	void cOpenALSoundChannel::FlushVitaPendingState()
 	{
 		if(mlChannel < 0) return;
@@ -103,6 +128,13 @@ namespace hpl {
 				OAL_Source_TrySetPaused(mlChannel, mbPaused);
 			if(!mbVitaPausedApplied) return;
 		}
+#if defined(HPL2_PS3)
+		if(mfPS3SeekTo >= 0)
+		{
+			if(!OAL_Source_TrySetElapsedTime(mlChannel, mfPS3SeekTo)) return;
+			mfPS3SeekTo = -1;
+		}
+#endif
 		if(!mbVitaLoopingApplied)
 		{
 			mbVitaLoopingApplied =
@@ -165,8 +197,12 @@ namespace hpl {
 	void cOpenALSoundChannel::Stop()
 	{
 		//Log("Stopping %s - Source %d Ref %d\n",mpData->GetName().c_str(), mlChannel & 0xFFF, (mlChannel & 0x7ffff000) >> 12);
+#if defined(HPL2_PS3)
+		PS3StopSource();
+#else
 		OAL_Source_Stop ( mlChannel );
 		mlChannel = -1;
+#endif
 
 		mbStopUsed = true;
 	}
@@ -177,13 +213,13 @@ namespace hpl {
 	{
 //		Log("Setting %s %spaused! - Source %d\n",mpData->GetName().c_str(),abX?"":"un", mlChannel);
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaPausedApplied && mbPaused == abX)
 			return;
 #endif
 		mbPaused = abX;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbPaused)
 		{
 			// A pause request is urgent and may be submitted immediately.
@@ -211,7 +247,7 @@ namespace hpl {
 	
 	void cOpenALSoundChannel::SetSpeed(float afSpeed)
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaSpeedApplied && mfSpeed == afSpeed)
 			return;
 		mfSpeed = afSpeed;
@@ -227,7 +263,7 @@ namespace hpl {
 	
 	void cOpenALSoundChannel::SetVolume(float afVolume)
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaVolumeApplied && mfVolume == afVolume)
 			return;
 		mfVolume = afVolume;
@@ -243,13 +279,13 @@ namespace hpl {
 	
 	void cOpenALSoundChannel::SetLooping (bool abLoop)
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaLoopingApplied && mbLooping == abLoop)
 			return;
 #endif
 		mbLooping = abLoop;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbVitaLoopingApplied =
 			OAL_Source_TrySetLoop(mlChannel, mbLooping);
 #else
@@ -287,7 +323,7 @@ namespace hpl {
 	
 	void cOpenALSoundChannel::SetPosition(const cVector3f &avPos)
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaPositionApplied &&
 			mvPosition.x == avPos.x && mvPosition.y == avPos.y &&
 			mvPosition.z == avPos.z)
@@ -309,7 +345,7 @@ namespace hpl {
 
 	void cOpenALSoundChannel::SetVelocity(const cVector3f &avVel)
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaVelocityApplied &&
 			mvVelocity.x == avVel.x && mvVelocity.y == avVel.y &&
 			mvVelocity.z == avVel.z)
@@ -344,7 +380,7 @@ namespace hpl {
 	
 	bool cOpenALSoundChannel::IsPlaying()
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		FlushVitaPendingState();
 #endif
 		return OAL_Source_IsPlaying( mlChannel );
@@ -359,10 +395,20 @@ namespace hpl {
 	}
 	double cOpenALSoundChannel::GetElapsedTime()
 	{ 
+#if defined(HPL2_PS3)
+		if(mfPS3SeekTo >= 0) return mfPS3SeekTo;
+		OAL_Source_TryGetElapsedTime(mlChannel, mfPS3ElapsedTime);
+		return mfPS3ElapsedTime;
+#else
 		return OAL_Source_GetElapsedTime(mlChannel);
+#endif
 	}
 	double cOpenALSoundChannel::GetTotalTime()
 	{ 
+#if defined(HPL2_PS3)
+		if(mpData->IsStream())
+			return OAL_Stream_GetTotalTime(static_cast<cOpenALSoundData*>(mpData)->GetStream());
+#endif
 		return OAL_Source_GetTotalTime(mlChannel);
 	}
 	void cOpenALSoundChannel::SetElapsedTime(double afTime)
@@ -370,7 +416,12 @@ namespace hpl {
 		if(afTime < 0) afTime =0;
 		if(afTime > GetTotalTime()) afTime = GetTotalTime() - 0.0001;
 
+#if defined(HPL2_PS3)
+		mfPS3SeekTo = mfPS3ElapsedTime = afTime > 0 ? afTime : 0;
+		FlushVitaPendingState();
+#else
 		OAL_Source_SetElapsedTime(mlChannel, afTime);
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -380,12 +431,12 @@ namespace hpl {
 		int lPrio = alX+mlPriorityModifier;
 		if(lPrio>255)lPrio = 255;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		if(mbVitaPriorityApplied && mlVitaPriorityValue == lPrio)
 			return;
 #endif
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mlVitaPriorityValue = lPrio;
 		mbVitaPriorityApplied =
 			OAL_Source_TrySetPriority(mlChannel, lPrio);
@@ -398,7 +449,7 @@ namespace hpl {
 	
 	int cOpenALSoundChannel::GetPriority()
 	{
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// This desired value is authoritative for eventual updates. Querying the
 		// source here can otherwise block immediately after binding a stream.
 		return mlVitaPriorityValue;

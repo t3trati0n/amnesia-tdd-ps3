@@ -389,6 +389,41 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
+	float cBillboard::GetHaloScreenPart(cFrustum *apFrustum)
+	{
+		if(mpHaloSourceBV == NULL) return 0;
+
+		//Update bv size
+		if(mbHaloSizeUpdated)
+		{
+			mpHaloSourceBV->SetSize(mvHaloSourceSize);
+			mbHaloSizeUpdated = false;
+		}
+
+		//Update bv transform
+		if(mlHaloBVMatrixCount != GetTransformUpdateCount())
+		{
+			mpHaloSourceBV->SetTransform(GetWorldMatrix());
+			mlHaloBVMatrixCount = GetTransformUpdateCount();
+		}
+
+		//Get the screen clip rect and see how much is inside screen.
+		cVector3f vMin,vMax;
+		if(cMath::GetNormalizedClipRectFromBV(vMin,vMax, *mpHaloSourceBV,apFrustum,0) == false) return 0;
+
+		const cVector3f vTotalSize = vMax -vMin;
+		if(vMin.x < -1) vMin.x = -1;
+		if(vMin.y < -1) vMin.y = -1;
+		if(vMax.x > 1) vMax.x = 1;
+		if(vMax.y > 1) vMax.y = 1;
+		const cVector3f vInsideSize = vMax -vMin;
+		const float fTotalArea = vTotalSize.x*vTotalSize.y;
+		if(fTotalArea <= 0 || vInsideSize.x <= 0 || vInsideSize.y <= 0) return 0;
+		return vInsideSize.x*vInsideSize.y / fTotalArea;
+	}
+
+	//-----------------------------------------------------------------------
+
 	bool cBillboard::RetrieveOcculsionQuery(iRenderer *apRenderer)
 	{
 		if(mbIsHalo==false) return  true;
@@ -404,52 +439,7 @@ namespace hpl {
 			//Calculate the alpha
 			float fAlpha = (float)lSamples / (float)lMaxSamples;
 			
-			///////////////////////
-			//Check if inside screen
-			cFrustum *pFrustum = apRenderer->GetCurrentFrustum();
-			
-			//Update bv size
-			if(mbHaloSizeUpdated) 
-			{
-				mpHaloSourceBV->SetSize(mvHaloSourceSize);
-				mbHaloSizeUpdated = false;
-			}
-
-			//Update bv transform
-			if(mlHaloBVMatrixCount != GetTransformUpdateCount())
-			{
-				mpHaloSourceBV->SetTransform(GetWorldMatrix());
-				mlHaloBVMatrixCount = GetTransformUpdateCount();
-			}
-
-
-			//Get the screen clip rect and see how much is inside screen.
-			cVector3f vMin,vMax;
-			if(cMath::GetNormalizedClipRectFromBV(vMin,vMax, *mpHaloSourceBV,pFrustum,0))
-			{
-				cVector3f vTotalSize = vMax -vMin;
-
-				if(vMin.x < -1) vMin.x = -1;
-				if(vMin.y < -1) vMin.y = -1;
-				if(vMax.x > 1) vMax.x = 1;
-				if(vMax.y > 1) vMax.y = 1;
-
-				cVector3f vInsideSize = vMax -vMin;
-
-				float fInsideArea = vInsideSize.x*vInsideSize.y;
-				float fTotalArea = vTotalSize.x*vTotalSize.y;
-
-				if(fTotalArea > 0)	fAlpha *= fInsideArea / fTotalArea;
-				else				fAlpha = 0;
-
-
-				SetHaloAlpha(fAlpha);
-			}
-			else
-			{
-				SetHaloAlpha(0);
-			}
-			
+			SetHaloAlpha(fAlpha * GetHaloScreenPart(apRenderer->GetCurrentFrustum()));
 			return true;
 		}
 		////////////////////////////

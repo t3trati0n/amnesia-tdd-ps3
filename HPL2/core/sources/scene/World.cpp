@@ -88,6 +88,9 @@
 
 #include "haptic/Haptic.h"
 #include "haptic/LowLevelHaptic.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 #include <psp2/kernel/threadmgr/thread.h>
@@ -119,7 +122,7 @@ namespace hpl {
 		msName=asName;
 
 		mbActive = true;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbPhysicsUpdateActive = true;
 #endif
 
@@ -237,17 +240,29 @@ namespace hpl {
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lPhysicsStart = sceKernelGetSystemTimeWide();
 #endif
+#if defined(HPL2_PS3)
+		PS3Mark("world: physics");
+#endif
 		START_TIMING(Physics);
 		if(mpPhysicsWorld
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 			&& mbPhysicsUpdateActive
 #endif
-			) mpPhysicsWorld->Update(afTimeStep);
+			)
+		{
+#if defined(HPL2_PS3)
+			cPS3ProfScope oProf("  world: physics");
+#endif
+			mpPhysicsWorld->Update(afTimeStep);
+		}
 		STOP_TIMING(Physics);
 
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lEntitiesStart = sceKernelGetSystemTimeWide();
 		mlVitaLastPhysicsMicroseconds = lEntitiesStart - lPhysicsStart;
+#endif
+#if defined(HPL2_PS3)
+		PS3Mark("world: entities");
 #endif
 		START_TIMING(Entities);
 		UpdateEntities(afTimeStep);
@@ -257,6 +272,9 @@ namespace hpl {
 		const SceUInt64 lParticlesStart = sceKernelGetSystemTimeWide();
 		mlVitaLastEntitiesMicroseconds = lParticlesStart - lEntitiesStart;
 #endif
+#if defined(HPL2_PS3)
+		PS3Mark("world: particles");
+#endif
 		START_TIMING(Particles);
 		UpdateParticles(afTimeStep);
 		STOP_TIMING(Particles);
@@ -264,6 +282,9 @@ namespace hpl {
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lLightsStart = sceKernelGetSystemTimeWide();
 		mlVitaLastParticlesMicroseconds = lLightsStart - lParticlesStart;
+#endif
+#if defined(HPL2_PS3)
+		PS3Mark("world: lights");
 #endif
 		START_TIMING(Lights);
 		UpdateLights(afTimeStep);
@@ -273,9 +294,15 @@ namespace hpl {
 		const SceUInt64 lSoundsStart = sceKernelGetSystemTimeWide();
 		mlVitaLastLightsMicroseconds = lSoundsStart - lLightsStart;
 #endif
+#if defined(HPL2_PS3)
+		PS3Mark("world: soundentities");
+#endif
 		START_TIMING(SoundEntities);
 		UpdateSoundEntities(afTimeStep);
 		STOP_TIMING(SoundEntities);
+#if defined(HPL2_PS3)
+		PS3Mark("world: update done");
+#endif
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlVitaLastSoundsMicroseconds =
 			sceKernelGetSystemTimeWide() - lSoundsStart;
@@ -325,7 +352,7 @@ namespace hpl {
 		while(afTotalTime>0)
 		{
 			if(mpPhysicsWorld
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 				&& mbPhysicsUpdateActive
 #endif
 				) mpPhysicsWorld->Update(afTimeStep);

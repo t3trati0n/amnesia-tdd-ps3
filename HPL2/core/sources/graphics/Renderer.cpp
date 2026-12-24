@@ -18,6 +18,9 @@
  */
 
 #include "graphics/Renderer.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "math/Math.h"
 #include "math/BoundingVolume.h"
@@ -438,7 +441,7 @@ namespace hpl {
 		//////////////
 		// Create programs
 		mpDepthOnlyProgram = NULL;
-#ifndef HPL2_VITA
+#if !defined(HPL2_VITA) && !defined(HPL2_FORWARD_RENDERER)
 		cParserVarContainer vars;
 		mpDepthOnlyProgram = mpProgramManager->CreateProgramFromShaders("DepthOnly",
 											"deferred_base_vtx.glsl",
@@ -482,10 +485,18 @@ namespace hpl {
 	{
 		BeginRendering(afFrameTime,apFrustum, apWorld, apSettings,apRenderTarget,abSendFrameBufferToPostEffects,apCallbackList);
 
+		{
+#if defined(HPL2_PS3)
+		cPS3ProfScope oProf("    rs: visibility + render list");
+#endif
 		SetupRenderList();
+		}
         RenderObjects();
 		
         EndRendering();
+		// Leave no GPU program bound for whatever draws next (the GUI uses
+		// the fixed-function path, which on PS3 picks up a bound program).
+		SetProgram(NULL);
 	}
 
 	//-----------------------------------------------------------------------
@@ -1605,6 +1616,11 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 
+#if defined(HPL2_PS3)
+	// Shadow maps are kept while the camera moves, so they need every caster.
+	bool gbPS3AllShadowCasters = false;
+#endif
+
 	void iRenderer::GetShadowCastersIterative(iRenderableContainerNode *apNode, eCollision aPrevCollision)
 	{
 		///////////////////////////////////////
@@ -1661,6 +1677,9 @@ namespace hpl {
 				
 				/////////
 				// Check if it contributes to scene
+#if defined(HPL2_PS3)
+				if(gbPS3AllShadowCasters == false)
+#endif
 				if(CheckShadowCasterContributesToView(pObject)==false) continue;
 
 				
@@ -2291,6 +2310,22 @@ namespace hpl {
 		/////////////////////////////
 		// Check flags
 		if((apObject->GetRenderFlags() & alNeededFlags) != alNeededFlags) return false;
+
+#if defined(HPL2_PS3)
+		/////////////////////////////
+		// PS3: skip objects that would cover only a few pixels. Every drawn
+		// object costs the PPU light selection, shader setup and a draw call,
+		// and busy rooms have 600+ of them.
+		if(mpCurrentFrustum)
+		{
+			cBoundingVolume *pBV = apObject->GetBoundingVolume();
+			const float fRadius = pBV->GetRadius();
+			const float fDist = cMath::Vector3Dist(mpCurrentFrustum->GetOrigin(),
+				pBV->GetWorldCenter());
+			// ~14 px across at 480 lines with Amnesia's field of view.
+			if(fDist > fRadius && fRadius < fDist * 0.022f) return false;
+		}
+#endif
 
 		/////////////////////////////
 		// Clip plane check.

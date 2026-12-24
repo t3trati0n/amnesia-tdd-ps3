@@ -27,7 +27,7 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "graphics/RendererVitaForward.h"
 #endif
 
@@ -52,7 +52,7 @@ namespace hpl {
 	cPostEffectType_RadialBlur::cPostEffectType_RadialBlur(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("RadialBlur",apGraphics,apResources)
 	{
 		mpProgram = NULL;
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		return;
 #endif
 		cParserVarContainer vars;
@@ -93,7 +93,7 @@ namespace hpl {
 	cPostEffect_RadialBlur::cPostEffect_RadialBlur(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType) : iPostEffect(apGraphics,apResources,apType)
 	{
 		mpRadialBlurType = static_cast<cPostEffectType_RadialBlur*>(mpType);
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		SetDisabled(true);
 #endif
 	}
@@ -109,7 +109,7 @@ namespace hpl {
 
 	void cPostEffect_RadialBlur::Reset()
 	{
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		mParams.mfSize = 0.0f;
 		mParams.mfBlurStartDist = 0.0f;
 		static_cast<cRendererVitaForward *>(
@@ -137,7 +137,7 @@ namespace hpl {
 
 	void cPostEffect_RadialBlur::SyncVitaRenderer()
 	{
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		static_cast<cRendererVitaForward *>(
 			mpGraphics->GetRenderer(eRenderer_Main))->
 			SetRadialBlurPostEffect(VitaForwardPublishedEffectAmount(

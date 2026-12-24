@@ -152,6 +152,11 @@ namespace hpl {
 		bool mbSkipStartEnd;
 
 		float mfSleepCount;
+#if defined(HPL2_PS3)
+		tString msPS3PendingSound; // main sound waiting for its file read
+		tString msPS3StartSound; // start sound, the same
+		tString msPS3StopSound; // stop sound, picked and read ahead
+#endif
 
 #if defined(HPL2_VITA)
 		int mlVitaSoundStartRetryCount;

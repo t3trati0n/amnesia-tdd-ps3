@@ -47,6 +47,9 @@ namespace hpl {
 		void PreloadSounds();
 		bool ShouldStreamSound(eSoundEntityType aType,
 			const tString& asSoundName, bool abLoop);
+#if defined(HPL2_PS3)
+		bool PS3SoundReadyToPlay(const tString& asSoundName, bool abStream);
+#endif
 
 		bool CreateFromFile(const tWString &asFile);
 
@@ -90,7 +93,7 @@ namespace hpl {
 	protected:
 		void LoadSoundsInElement(cXmlElement *apElement, tStringVec *apStringVec);
 		void PreloadSoundsOfType(eSoundEntityType aType);
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		unsigned long GetVitaCompressedGroupBytes(eSoundEntityType aType);
 #endif
 
@@ -99,7 +102,7 @@ namespace hpl {
 
 		tStringVec mvSoundNameVecs[eSoundEntityType_LastEnum];
 		int mlPrevious[eSoundEntityType_LastEnum];
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		unsigned long mlVitaCompressedGroupBytes[eSoundEntityType_LastEnum];
 		bool mbVitaCompressedGroupMeasured[eSoundEntityType_LastEnum];
 #endif

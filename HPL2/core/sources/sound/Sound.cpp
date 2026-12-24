@@ -18,6 +18,9 @@
  */
 
 #include "sound/Sound.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 #include "system/LowLevelSystem.h"
 #include "sound/LowLevelSound.h"
 #include "resources/Resources.h"
@@ -80,16 +83,31 @@ namespace hpl {
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lUpdateStart = sceKernelGetSystemTimeWide();
 #endif
+#if defined(HPL2_PS3)
+		{ cPS3ProfScope oProf("  sound: handler");
+		mpSoundHandler->Update(afTimeStep); }
+#else
 		mpSoundHandler->Update(afTimeStep);
+#endif
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lSoundHandlerEnd = sceKernelGetSystemTimeWide();
 #endif
+#if defined(HPL2_PS3)
+		{ cPS3ProfScope oProf("  sound: music");
+		mpMusicHandler->Update(afTimeStep); }
+#else
 		mpMusicHandler->Update(afTimeStep);
+#endif
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lMusicHandlerEnd = sceKernelGetSystemTimeWide();
 #endif
 
+#if defined(HPL2_PS3)
+		{ cPS3ProfScope oProf("  sound: OpenAL update");
+		mpLowLevelSound->UpdateSound(afTimeStep); }
+#else
 		mpLowLevelSound->UpdateSound(afTimeStep);
+#endif
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const SceUInt64 lUpdateEnd = sceKernelGetSystemTimeWide();
 		const unsigned long long lSoundHandlerMicroseconds =

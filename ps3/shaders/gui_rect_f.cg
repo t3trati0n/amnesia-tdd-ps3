@@ -1,0 +1,7 @@
+// Textured GUI for rectangle textures (unnormalised coordinates).
+float4 main(float4 vColor : COLOR0,
+            float4 vTexCoord0 : TEXCOORD0,
+            uniform samplerRECT uTexture : TEXUNIT0) : COLOR
+{
+	return texRECT(uTexture, vTexCoord0.xy) * vColor;
+}

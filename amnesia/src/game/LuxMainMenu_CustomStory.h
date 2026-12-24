@@ -30,6 +30,12 @@
 #include <mutex>
 #include <thread>
 
+// PS3's toolchain has no usable std::thread; ps3/shim/ps3_std_compat.h
+// supplies a pthread-backed type there.
+#ifndef HPL2_THREAD_TYPE
+#define HPL2_THREAD_TYPE std::thread
+#endif
+
 //----------------------------------------------
 
 class cLuxCustomStorySettings;
@@ -121,7 +127,7 @@ private:
 
 	////////////////////////
 	// Import state
-	std::thread mImportThread;
+	HPL2_THREAD_TYPE mImportThread;
 	std::mutex mImportMutex;
 	std::atomic<bool> mbImportRunning;
 	std::atomic<bool> mbImportCancelRequested;

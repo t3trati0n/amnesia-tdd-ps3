@@ -26,6 +26,11 @@
 
 #include <limits>
 #include <new>
+#ifdef HPL2_PS3
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace hpl {
 
@@ -49,6 +54,112 @@ namespace hpl {
 
 			return ilActiveMipmap((ILuint)alMipMap) != IL_FALSE;
 		}
+
+#ifdef HPL2_PS3
+		unsigned int ReadLE32(const unsigned char* apData)
+		{
+			return apData[0] | (apData[1] << 8) | (apData[2] << 16) | ((unsigned int)apData[3] << 24);
+		}
+
+		bool ReadAll(int alFile, void* apData, size_t alSize)
+		{
+			char* pDst = (char*)apData;
+			while(alSize > 0)
+			{
+				const ssize_t lRead = read(alFile, pDst, alSize);
+				if(lRead <= 0) return false;
+				pDst += lRead;
+				alSize -= lRead;
+			}
+			return true;
+		}
+
+		// Plain DXT textures, nearly all of them, are read as they are. DevIL
+		// also unpacks them, which takes time and up to 22 MB in one piece.
+		// Returns NULL for anything else, which DevIL then handles.
+		cBitmap* LoadPlainDxt(const tWString& asFile)
+		{
+			const int lFile = open(cString::To8Char(asFile).c_str(), O_RDONLY);
+			if(lFile < 0) return NULL;
+			cBitmap* pBitmap = NULL;
+			unsigned char vHead[128];
+			struct stat info;
+			bool bOk = fstat(lFile, &info) == 0 && ReadAll(lFile, vHead, sizeof(vHead)) &&
+				ReadLE32(vHead) == 0x20534444 && ReadLE32(vHead + 4) == 124 &&
+				(ReadLE32(vHead + 80) & 4) != 0 &&				// has a four letter format
+				(ReadLE32(vHead + 112) & 0x200200) == 0;		// no cube map or volume
+			ePixelFormat format = ePixelFormat_Unknown;
+			unsigned int lBlock = 16;
+			int lW = 0, lH = 0, lMips = 1;
+			if(bOk)
+			{
+				switch(ReadLE32(vHead + 84))
+				{
+				case 0x31545844: format = ePixelFormat_DXT1; lBlock = 8; break;
+				case 0x33545844: format = ePixelFormat_DXT3; break;
+				case 0x35545844: format = ePixelFormat_DXT5; break;
+				default: bOk = false;
+				}
+				lH = (int)ReadLE32(vHead + 12);
+				lW = (int)ReadLE32(vHead + 16);
+				lMips = (int)ReadLE32(vHead + 28);
+				if(lMips < 1) lMips = 1;
+				bOk = bOk && lW > 0 && lH > 0 && lW <= 4096 && lH <= 4096 && lMips <= 13;
+			}
+			if(bOk)
+			{
+				long long lTotal = sizeof(vHead);
+				for(int i = 0; i < lMips; ++i)
+				{
+					const int w = (lW >> i) > 0 ? lW >> i : 1, h = (lH >> i) > 0 ? lH >> i : 1;
+					lTotal += (long long)((w + 3) / 4) * ((h + 3) / 4) * lBlock;
+				}
+				bOk = (long long)info.st_size >= lTotal;
+			}
+			if(bOk)
+			{
+				// Without room for the biggest level, start with the next one.
+				cBitmapData first;
+				while(true)
+				{
+					const unsigned int lSize = ((lW + 3) / 4) * ((lH + 3) / 4) * lBlock;
+					if(first.PS3Allocate((int)lSize)) break;
+					if(lMips < 4 || lseek(lFile, lSize, SEEK_CUR) < 0) { bOk = false; break; }
+					Log("No memory for all of '%s', using half its size\n", cString::To8Char(asFile).c_str());
+					lW = lW > 1 ? lW / 2 : 1;
+					lH = lH > 1 ? lH / 2 : 1;
+					--lMips;
+				}
+				if(bOk)
+				try
+				{
+					pBitmap = hplNew(cBitmap, ());
+					if(lMips > 1) pBitmap->SetUpData(1, lMips);
+					pBitmap->SetSize(cVector3l(lW, lH, 1));
+					pBitmap->SetBytesPerPixel(4);
+					pBitmap->SetIsCompressed(true);
+					pBitmap->SetPixelFormat(format);
+					for(int i = 0; i < lMips && bOk; ++i)
+					{
+						const int w = (lW >> i) > 0 ? lW >> i : 1, h = (lH >> i) > 0 ? lH >> i : 1;
+						const unsigned int lSize = ((w + 3) / 4) * ((h + 3) / 4) * lBlock;
+						cBitmapData* pImage = pBitmap->GetData(0, i);
+						if(i == 0)
+						{
+							std::swap(pImage->mpData, first.mpData);
+							std::swap(pImage->mlSize, first.mlSize);
+						}
+						else if(pImage->PS3Allocate((int)lSize) == false) { bOk = false; break; }
+						bOk = ReadAll(lFile, pImage->mpData, lSize);
+					}
+				}
+				catch(const std::bad_alloc&) { bOk = false; }
+				if(bOk == false && pBitmap) { hplDelete(pBitmap); pBitmap = NULL; }
+			}
+			close(lFile);
+			return pBitmap;
+		}
+#endif
 
 	}
 
@@ -78,6 +189,13 @@ namespace hpl {
 	
 	cBitmap* cBitmapLoaderDevilDDS::LoadBitmap(const tWString& asFile, tBitmapLoadFlag aFlags)
 	{
+#ifdef HPL2_PS3
+		if((aFlags & eBitmapLoadFlag_ForceNoCompression) == 0)
+		{
+			cBitmap* pPlain = LoadPlainDxt(asFile);
+			if(pPlain) return pPlain;
+		}
+#endif
 		Initialize();
 
 		//create image id

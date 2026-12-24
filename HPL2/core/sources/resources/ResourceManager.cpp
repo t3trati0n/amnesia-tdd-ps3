@@ -18,6 +18,9 @@
  */
 
 #include "resources/ResourceManager.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "system/String.h"
 #include "system/Platform.h"
@@ -170,6 +173,50 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_PS3)
+	// Loads nest, also across managers. Main thread only.
+	static int glPS3Loads = 0;
+	static tString gvPS3LoadName[8];
+	static unsigned long long gvPS3LoadStart[8];
+	static unsigned long long gvPS3LoadInner[9];	// spent in loads inside this one
+
+	struct cPS3LoadKind { tString msExt; int mlCount; unsigned long long mlTicks, mlWorst; tString msWorst; };
+	static std::vector<cPS3LoadKind> gvPS3LoadKinds;
+
+	static void PS3CountLoad(int alDepth)
+	{
+		const unsigned long long lAll = PS3ProfTicks() - gvPS3LoadStart[alDepth];
+		const unsigned long long lOwn = lAll - std::min(lAll, gvPS3LoadInner[alDepth + 1]);
+		gvPS3LoadInner[alDepth] += lAll;
+		const tString sExt = cString::ToLowerCase(cString::GetFileExt(gvPS3LoadName[alDepth]));
+		size_t i = 0;
+		while(i < gvPS3LoadKinds.size() && gvPS3LoadKinds[i].msExt != sExt) ++i;
+		if(i == gvPS3LoadKinds.size())
+		{
+			gvPS3LoadKinds.push_back(cPS3LoadKind());
+			gvPS3LoadKinds[i].msExt = sExt;
+			gvPS3LoadKinds[i].mlCount = 0;
+			gvPS3LoadKinds[i].mlTicks = gvPS3LoadKinds[i].mlWorst = 0;
+		}
+		cPS3LoadKind& kind = gvPS3LoadKinds[i];
+		++kind.mlCount;
+		kind.mlTicks += lOwn;
+		if(lOwn > kind.mlWorst) { kind.mlWorst = lOwn; kind.msWorst = gvPS3LoadName[alDepth]; }
+	}
+
+	void PS3LogLoadTimes()
+	{
+		for(size_t i = 0; i < gvPS3LoadKinds.size(); ++i)
+		{
+			const cPS3LoadKind& kind = gvPS3LoadKinds[i];
+			if(kind.mlTicks < 79800 * 20) continue; // the timebase runs at 79.8 MHz
+			Log("   %5d x .%s: %u ms, worst %u ms %s\n", kind.mlCount, kind.msExt.c_str(),
+				(unsigned)(kind.mlTicks / 79800), (unsigned)(kind.mlWorst / 79800), kind.msWorst.c_str());
+		}
+		gvPS3LoadKinds.clear();
+	}
+#endif
+
 	void iResourceManager::BeginLoad(const tString& asFile)
 	{
 		mlTimeStart = cPlatform::GetApplicationTime();
@@ -177,6 +224,10 @@ namespace hpl {
 		//Log("Begin resource: %s\n",asFile.c_str());
 
 		mlTabCount++;
+#if defined(HPL2_PS3)
+		if(glPS3Loads < 8) { gvPS3LoadName[glPS3Loads] = asFile; gvPS3LoadStart[glPS3Loads] = PS3ProfTicks(); gvPS3LoadInner[glPS3Loads + 1] = 0; }
+		++glPS3Loads;
+#endif
 	}
 	
 	//-----------------------------------------------------------------------
@@ -184,6 +235,13 @@ namespace hpl {
 	void iResourceManager::EndLoad()
 	{
 		mlTabCount--;
+#if defined(HPL2_PS3)
+		if(glPS3Loads > 0 && --glPS3Loads < 8)
+		{
+			PS3SpikeNote("load ", gvPS3LoadName[glPS3Loads].c_str(), PS3ProfTicks() - gvPS3LoadStart[glPS3Loads]);
+			PS3CountLoad(glPS3Loads);
+		}
+#endif
 	}
 
 	//-----------------------------------------------------------------------

@@ -1,113 +1,83 @@
-# HPL2 Handyman
+# Amnesia: The Dark Descent on PS3
 
-HPL2 Handyman is a community-maintained fork of the released *Amnesia: The
-Dark Descent* game and HPL2 engine source. It modernizes the desktop engine and
-brings the game to additional platforms while preserving compatibility with
-the original game data. It is not an official Frictional Games release.
+An unofficial PS3 homebrew port of *Amnesia: The Dark Descent*, built on the
+GPLv3 source that Frictional Games released and on the
+[HPL2 Handyman](https://github.com/FridiNaTor1/HPL2-handyman) fork.
 
-This repository and its release packages contain engine code only. **A legal
-copy of *Amnesia: The Dark Descent* is required.** At the time of writing, only
-the Steam release has been tested; data from other releases may work but is not
-yet verified. Frictional Games' copyrighted retail assets are not included.
+**You need your own copy of the game.** No game files are included here or in
+the PKG. This project is not affiliated with or endorsed by Frictional Games
+or Sony.
 
-## Highlights
+## What works
 
-- Native Vulkan rendering on Windows and Linux, with the original OpenGL path
-  retained as a desktop fallback.
-- Native SDL2 Wayland support on Linux.
-- Linux support for x86-64 and 64-bit ARM.
-- Android and PS Vita/PS TV ports with platform-appropriate controls and
-  graphics settings. Android requires Android 13 / API 33 or newer and supports
-  Vulkan 1.1 or newer on devices with the required dynamic-rendering features;
-  Vita uses a purpose-built native
-  low-level GXM forward renderer with a hardware-tested 480x272 scene target,
-  native-resolution menus and text, lighting-aware decals, gameplay screen
-  effects, and memory-conscious loading.
-- Better ultrawide behavior, live display-mode changes, high-refresh support,
-  and an optional ultrawide projection correction.
-- Performance and compatibility work including cached animation poses,
-  optional parallel skinning, Android dynamic resolution, and substantial Vita
-  1.5 loading, audio-stutter, screen-effect, and frame-time improvements.
-- Small, Medium, and Large hint text settings, with the more readable Medium
-  size selected by default on Vita.
-- A non-blocking Android startup check for newer stable GitHub releases, with
-  user-controlled download, installation, and per-version skipping.
-- In-game ZIP, TAR, TAR.GZ, and TGZ Custom Story import on Android and Linux.
-  Android can also import the required retail game data from an archive.
+- The game runs at 720p with a 30 fps lock, drawn by a native RSX renderer.
+- Saving, loading, sound, music, shadows, water and screen effects.
+- Anti-aliasing, ambient occlusion (SSAO) and bloom run on the SPUs. Set each
+  one from Off to High in the graphics options.
+- DualShock 3 and USB mouse.
 
-These changes and the new ports have **not** received complete playthrough
-coverage across every platform, Custom Story, hardware combination, and
-graphics setting. Vita 1.5 passes automated map-load and save probes for all 33
-campaign maps. The demanding Simulacrum 1.1 Custom Story also passes all 18
-tested map-entry targets. Emulator coverage is not a substitute for physical
-Vita or PS TV testing. Limited physical-Vita testing has reached gameplay
-without the earlier startup crash, but frame-rate tuning and full hardware
-coverage remain in progress. Expect rough edges and keep backups of important
-saves while the ports mature.
+This is a beta. It has not been played from start to finish on a PS3.
 
-## Running a release build
+## Install
 
-Download the package for your platform from the
-[GitHub Releases page](https://github.com/FridiNaTor1/HPL2-handyman/releases).
-Release packages do not include the retail game data.
+You need a PS3 with HEN or custom firmware, and the Steam version of the game.
+Other versions may work but have not been tried.
 
-Your retail root is the directory containing both `resources.cfg` and
-`config/main_init.cfg`.
+1. Download the PKG from Releases and install it with Package Manager.
+2. Copy your whole Steam game folder to `/dev_hdd0/data/Amnesia/game/`, for
+   example over FTP. That folder must then hold `resources.cfg` and
+   `config/main_init.cfg`.
+3. Check that the date and time of the PS3 are right. The game sorts saves by
+   date, so with a wrong clock "Continue" can load an old save.
+4. Start the game from the XMB.
 
-| Platform | Where the retail data goes |
+Saves, settings and the log are in `/dev_hdd0/data/Amnesia/Main/`.
+
+## Controls
+
+| Button | Action |
 | --- | --- |
-| Windows | Run the complete package from the Steam retail root with `-cwd`, or copy it beside `resources.cfg`. |
-| Linux | Keep the executable and `lib64/` together; run from the Steam retail root with `-cwd`. |
-| Android | Install the APK and use **Import Game Data** with a ZIP/TAR archive of the Steam installation. |
-| PS Vita / PS TV | Install `Amnesia-Vita-01.50.vpk`, then copy the Steam folder directly into `ux0:data/Amnesia/game/`. First launch recognizes the supported layout; no staging script, mandatory data conversion, or shader module is required. |
+| Left stick / right stick | Move / look |
+| Cross | Use, grab |
+| Circle | Right mouse button (throw) |
+| Square | Jump |
+| Triangle | Inventory |
+| L1 / R1 | Lean left / right |
+| L2 / R2 | Crouch / run |
+| L3 | Lantern |
+| Select | Journal |
+| Start | Menu |
+| D-pad up / down | Mouse wheel |
 
-On Vita, first launch offers an optional, resumable **Optimize game data** step.
-It creates a disposable Vita-sized material-texture cache under
-`ux0:data/Amnesia/cache/` while keeping the copied Steam files unchanged;
-**Play now** skips it, and it can be started later from Graphics Options. Map
-caches are created separately after maps are loaded from source. See the Vita
-guide for cache and storage details. Graphics Options also provides a
-separately confirmed installation compactor for a narrow allowlist of unneeded
-PC files; it never removes textures or Custom Stories.
+## Known issues
 
-Desktop example:
+- With all settings at maximum, places with several overlapping lights drop to
+  about 20 fps. Lower SSAO, Bloom or Anti-Aliasing there.
+- One freeze with a black screen was seen in `00_rainy_hall`, and its cause is
+  not known. If it happens to you, restart the PS3 and copy
+  `/dev_hdd0/data/Amnesia/Main/hpl.log` before you start the game again, then
+  attach it to an issue. Look for lines with `[ps3 gpu hang]`.
+- Custom Stories have not been tested.
 
-```sh
-cd "/path/to/SteamLibrary/steamapps/common/Amnesia The Dark Descent"
-/path/to/release/Amnesia.bin.x86_64 -cwd
-```
+## Building
 
-The Windows equivalent is to set a shortcut's **Start in** directory to the
-retail root and add `-cwd` to its arguments.
+See [ps3/README.md](ps3/README.md). The port uses the open source PSL1GHT SDK.
 
-See the platform guides for complete install, dependency, build, and runtime
-instructions:
+The other platforms of HPL2 Handyman are still in this source, but have not
+been built or tested with these changes. Their guide is in
+[docs/HPL2-HANDYMAN.md](docs/HPL2-HANDYMAN.md).
 
-- [Windows](docs/WINDOWS.md)
-- [Linux, including ARM64](docs/LINUX.md)
-- [Android](docs/ANDROID.md)
-- [PS Vita and PS TV](docs/VITA.md)
+## Credits
 
-## Custom Stories
-
-On Android and Linux, open **Custom Story** and select **Import Custom Story**.
-The importer accepts one story per ZIP, TAR, TAR.GZ, or TGZ archive, validates
-its settings and start map, and installs it without overwriting an existing
-story. Vita stories are prepared and transferred from a computer instead.
-
-## Reporting issues and contributing
-
-[Issue reports](https://github.com/FridiNaTor1/HPL2-handyman/issues) and pull
-requests are welcome. For a useful report, include the platform and
-architecture, GPU and driver where applicable, the level or save that
-reproduces the problem, and the relevant game log. Please say whether the
-problem also occurs in the original Steam build when that comparison is
-possible.
+- [Frictional Games](https://frictionalgames.com) for the game and for
+  releasing its source.
+- FridiNaTor1 and the contributors of HPL2 Handyman, whose forward renderer
+  for the PS Vita this port draws with.
+- The PSL1GHT and ps3dev projects, and the SDL2 port for PSL1GHT.
+- Newton Game Dynamics, AngelScript, OpenAL Soft, DevIL, libjpeg-turbo, Ogg,
+  Vorbis, Theora and stb_vorbis.
 
 ## License
 
-The project code is distributed under the GNU General Public License version 3;
-see [LICENSE](LICENSE). Bundled third-party components retain their own
-licenses and notices. The Android notices are listed in
-[amnesia/src/android/THIRD_PARTY_NOTICES.md](amnesia/src/android/THIRD_PARTY_NOTICES.md).
-The license does not grant permission to redistribute the retail game assets.
+GNU General Public License version 3, see [LICENSE](LICENSE). Third-party
+parts keep their own licenses. The license does not cover the game's assets.

@@ -69,6 +69,10 @@ namespace hpl {
 			  mlVitaLightingBatchCellX(0), mlVitaLightingBatchCellY(0),
 			  mlVitaLightingBatchCellZ(0), mlVitaLightingBatchOrder(0)
 #endif
+#if defined(HPL2_PS3)
+			, mbPs3LightingCellValid(false), mlPs3LightingCellX(0),
+			  mlPs3LightingCellY(0), mlPs3LightingCellZ(0)
+#endif
 		{}
 
 		cVector3f mvScale;
@@ -82,6 +86,15 @@ namespace hpl {
 		int mlVitaLightingBatchCellY;
 		int mlVitaLightingBatchCellZ;
 		unsigned int mlVitaLightingBatchOrder;
+#endif
+#if defined(HPL2_PS3)
+		// The forward renderer picks a few lights per renderable. Static meshes
+		// are therefore only combined inside one spatial cell, so a floor or a
+		// row of pillars does not become one hall-sized mesh with no lights.
+		bool mbPs3LightingCellValid;
+		int mlPs3LightingCellX;
+		int mlPs3LightingCellY;
+		int mlPs3LightingCellZ;
 #endif
 	};
 
@@ -166,6 +179,22 @@ namespace hpl {
 										cRenderableContainer_BoxTree *apContainer);
 		void CreatePrimitive(cXmlElement* apElement, tMeshEntityList& alstMeshEntities,
 							cRenderableContainer_BoxTree *apContainer);
+		void AddPrimitiveMeshEntity(cMeshEntity *pMeshEntity, const cVector3f& vPosition,
+							const cVector3f& vRotation, const cVector3f& vScale, int lID, bool bCollides,
+							tMeshEntityList& alstMeshEntities, cRenderableContainer_BoxTree *apContainer);
+#if defined(HPL2_PS3)
+		void PS3MergeStaticMeshesByLight();
+		bool PS3LoadMapCache(const tWString& asFile);
+		void PS3MoveStaticMeshesToVideoMemory();
+		void PS3SaveMapCache(const tWString& asFile);
+		cMeshEntity* PS3MergeStaticMeshGroup(const std::vector<cMeshEntity*>& avEntities);
+		bool PS3CreateTiledPlane(const tString& asName, const tString& asMaterial,
+							const tString& asMaterialName, const cVector3f& avStartCorner,
+							const cVector3f& avEndCorner, const tVector2fVec& avUVCorners,
+							const cVector3f& avPosition, const cVector3f& avRotation,
+							const cVector3f& avScale, bool abCastsShadows, bool abCollides, int alID,
+							tMeshEntityList& alstMeshEntities, cRenderableContainer_BoxTree *apContainer);
+#endif
 		void CreateDecal(	cXmlElement* apElement, tMeshEntityList& alstMeshEntities,
 							cRenderableContainer_BoxTree *apDecalContainer);
 		void CreateStaticObjectCombo(cXmlElement* apElement, tMeshEntityList& alstMeshEntities,

@@ -24,6 +24,9 @@
 #include "graphics/Mesh.h"
 #include "resources/MaterialManager.h"
 #include "graphics/VertexBuffer.h"
+#if defined(HPL2_PS3)
+#include "impl/VertexBufferRSX.h"
+#endif
 #include "graphics/Material.h"
 #include "graphics/Skeleton.h"
 #include "graphics/Bone.h"
@@ -294,6 +297,10 @@ namespace hpl {
 	void cSubMesh::CompileBonePairs()
 	{
 		if(mvVtxBonePairs.empty()) return;
+#if defined(HPL2_PS3)
+		// Skinning reads the vertices every frame.
+		static_cast<cVertexBufferRSX*>(mpVtxBuffer)->KeepMainMemoryCopy();
+#endif
 
 		mpVertexWeights = hplNewArray( float, 4 * mpVtxBuffer->GetVertexNum());
 		mpVertexBones = hplNewArray( unsigned char, 4 * mpVtxBuffer->GetVertexNum()) ;

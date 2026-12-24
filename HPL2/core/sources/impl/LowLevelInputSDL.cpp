@@ -34,6 +34,9 @@
 #if defined(__ANDROID__)
 #include "impl/AndroidSensorInput.h"
 #endif
+#if defined(HPL2_PS3)
+#include "impl/PS3NativeInput.h"
+#endif
 
 #if defined WIN32 && !SDL_VERSION_ATLEAST(2,0,0)
 #include <windows.h>
@@ -59,7 +62,10 @@ namespace hpl {
 	{
 		LockInput(true);
 		RelativeMouse(false);
-#if SDL_VERSION_ATLEAST(2, 0, 0)
+#if defined(HPL2_PS3)
+		// The pad is read through ioPad (PS3NativeInput); SDL's joystick
+		// driver would consume the same pad data.
+#elif SDL_VERSION_ATLEAST(2, 0, 0)
         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
 #else
 //		mlConnectedDevices = 0;
@@ -154,6 +160,13 @@ namespace hpl {
             } else
 				mlstEvents.push_back(sdlEvent);
 		}
+#if defined(HPL2_PS3)
+		// No SDL video driver here, so pad and mouse come in natively.
+		{
+			const cVector2l& vSize = mpLowLevelGraphics->GetScreenSizeInt();
+			PS3InputPoll(mlstEvents, vSize.x, vSize.y);
+		}
+#endif
 	}
 	
 	//-----------------------------------------------------------------------

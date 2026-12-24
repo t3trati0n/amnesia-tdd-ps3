@@ -34,6 +34,12 @@ namespace hpl {
 		~cBitmapData();
 
 		void SetData(const unsigned char* apData, int alSize);
+#if defined(HPL2_PS3)
+		// Makes room for alSize bytes without throwing. The biggest texture
+		// levels take turns in a buffer of their own: late in a long session
+		// the heap has no piece of that size left.
+		bool PS3Allocate(int alSize);
+#endif
 
 		unsigned char *mpData;
 		int mlSize;	

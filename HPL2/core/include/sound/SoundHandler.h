@@ -211,6 +211,13 @@ namespace hpl {
 										const cVector3f& avPos=cVector3f(0,0,1), bool *apNotEnoughChannels=NULL);
 
 
+#if defined(HPL2_PS3)
+		/** Plays a GUI sound now if it is loaded, else as soon as the sound
+		 * worker has loaded it. For sounds nobody needs the entry of. */
+		void PS3PlayGuiWhenReady(const tString& asName, bool abStream, float afVolume,
+								eSoundEntryType aEntryType = eSoundEntryType_Gui);
+#endif
+
 		void SetSilent(bool abX){ mbSilent = abX; }
 		bool GetSilent(){ return mbSilent; }
 		
@@ -261,6 +268,17 @@ namespace hpl {
 		cResources* mpResources;
 
 		tSoundEntryList m_lstSoundEntries;
+#if defined(HPL2_PS3)
+		struct cPS3WaitingSound
+		{
+			tString msName;
+			bool mbStream;
+			float mfVolume;
+			eSoundEntryType mType;
+			float mfTime;
+		};
+		std::list<cPS3WaitingSound> mlstPS3Waiting;
+#endif
 
 		//tSoundEntryList m_lstSoundEntriesPool;
 		

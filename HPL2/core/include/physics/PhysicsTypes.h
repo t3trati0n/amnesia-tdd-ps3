@@ -101,7 +101,7 @@ namespace hpl {
 	public:
 		virtual bool BeforeIntersect(iPhysicsBody *pBody){return true;}
 		virtual bool OnIntersect(iPhysicsBody *pBody,cPhysicsRayParams *apParams)=0;
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// Opt in only when every continued hit can replace the current nearest hit.
 		virtual bool AllowsClosestHitRayClipping() const {return false;}
 		#endif

@@ -670,7 +670,7 @@ void cLuxMainMenu_CustomStoryList::StartArchiveImport(
 	SetImportButtonBusy(true, _W("Importing..."));
 	try
 	{
-		mImportThread = std::thread(
+		mImportThread = HPL2_THREAD_TYPE(
 			&cLuxMainMenu_CustomStoryList::ImportArchiveWorker, this,
 			asArchivePath, asDisplayName, GetImportDestination(), abDeleteSource);
 	}

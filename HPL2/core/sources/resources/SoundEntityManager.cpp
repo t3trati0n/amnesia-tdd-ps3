@@ -18,6 +18,7 @@
  */
 
 #include "resources/SoundEntityManager.h"
+#include <set>
 #include "resources/FileSearcherPathPolicy.h"
 
 #include "system/String.h"
@@ -109,7 +110,18 @@ namespace hpl {
 		}
 		
 		if(pSoundEntity)pSoundEntity->IncUserCount();
+#if defined(HPL2_PS3)
+		else
+		{
+			// Footsteps on some materials have no sound. Say so once: writing
+			// the log on every step costs a trip to the HDD.
+			static std::set<tString> setMissing;
+			if(setMissing.insert(asNewName).second)
+				Error("Couldn't create SoundEntity '%s'\n",asNewName.c_str());
+		}
+#else
 		else Error("Couldn't create SoundEntity '%s'\n",asNewName.c_str());
+#endif
 		
 		EndLoad();
 		return pSoundEntity;

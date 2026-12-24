@@ -55,7 +55,7 @@ public:
 
 	bool BeforeIntersect(iPhysicsBody *apBody);
 	bool OnIntersect(iPhysicsBody *apBody,cPhysicsRayParams *apParams);
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_PS3)
 	bool AllowsClosestHitRayClipping() const {return true;}
 	#endif
 	
@@ -73,7 +73,7 @@ public:
 
 	bool BeforeIntersect(iPhysicsBody *apBody);
 	bool OnIntersect(iPhysicsBody *apBody,cPhysicsRayParams *apParams);
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_PS3)
 	bool AllowsClosestHitRayClipping() const {return true;}
 	#endif
 

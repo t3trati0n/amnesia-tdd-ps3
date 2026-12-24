@@ -22,6 +22,9 @@
 
 #include "system/LowLevelSystem.h"
 #include "system/String.h"
+#if defined(HPL2_PS3)
+#include "impl/OpenALPS3FileCache.h"
+#endif
 
 namespace hpl {
 
@@ -45,7 +48,13 @@ namespace hpl {
 		if (mbStream)
 		{
 			if(mpStream)
+#if defined(HPL2_PS3)
+				// After the stop its channel may have queued. Closing it frees
+				// buffers the updater thread may be filling.
+				PS3SoundRelease(-1, mpStream);
+#else
 				OAL_Stream_Unload ( mpStream );//static_cast<cOAL_Stream*>(mpSoundData) );
+#endif
 		}
 		else
 		{
@@ -77,6 +86,10 @@ namespace hpl {
 		if(mbStream)
 		{
 			//mpSoundData 
+#if defined(HPL2_PS3)
+			mpStream = PS3SoundStreamTake(cString::To8Char(asFile));
+			if(mpStream == NULL)
+#endif
 			mpStream = OAL_Stream_Load ( asFile.c_str() ); 
 			
 				
@@ -94,6 +107,10 @@ namespace hpl {
 		}
 		else
 		{
+#if defined(HPL2_PS3)
+			mpSample = PS3SoundSampleTake(cString::To8Char(asFile));
+			if(mpSample == NULL)
+#endif
 			mpSample = OAL_Sample_Load ( asFile.c_str() );
 //			mpSoundData = OAL_Sample_Load ( asFile.c_str() );
 			if(mpSample == NULL)//mpSoundData==NULL){

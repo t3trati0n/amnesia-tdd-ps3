@@ -128,7 +128,7 @@ void cLuxMusicHandler::Update(float afTimeStep)
 	//Check if current song is over
 	if(mlCurrentMaxPrio >=0)
 	{
-		if(mpMusicHandler->GetCurrentSong()==NULL)
+		if(mpMusicHandler->GetCurrentSong()==NULL && mpMusicHandler->IsSongPending()==false)
 		{
 			mvGameMusic[mlCurrentMaxPrio].msFile = "";
 			mlCurrentMaxPrio = -1;
@@ -152,7 +152,7 @@ void cLuxMusicHandler::Play(const tString &asFile, bool abLoop,float afVolume, f
 	if(mlCurrentMaxPrio <= alPrio)
 	{
 		float fFadeSpeed = fVolume / afFadeTime;
-		mpMusicHandler->Play(asFile,fVolume,fFadeSpeed,abLoop, abResume);
+		mpMusicHandler->PlayWhenReady(asFile,fVolume,fFadeSpeed,abLoop, abResume);
 		mlCurrentMaxPrio = alPrio;
 	}
 
@@ -412,7 +412,7 @@ void cLuxMusicHandler::PlayHighestPriority()
 			//If looped, play
 			if(mvGameMusic[i].mbLoop)
 			{
-				mpMusicHandler->Play(	mvGameMusic[i].msFile, mvGameMusic[i].mfVolume,	0.3f,true, mvGameMusic[i].mbResume);
+				mpMusicHandler->PlayWhenReady(	mvGameMusic[i].msFile, mvGameMusic[i].mfVolume,	0.3f,true, mvGameMusic[i].mbResume);
 				mlCurrentMaxPrio = (int)i;
 				break;
 			}

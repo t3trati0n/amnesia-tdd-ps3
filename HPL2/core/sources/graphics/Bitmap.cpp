@@ -17,6 +17,7 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <stdlib.h>
 #include "graphics/Bitmap.h"
 
 #include "system/LowLevelSystem.h"
@@ -33,6 +34,39 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
+#if defined(HPL2_PS3)
+	static const int kPs3BigLevel = 4 * 1024 * 1024;	// 2048x2048 DXT5
+	static unsigned char gvPs3BigLevel[kPs3BigLevel] __attribute__((aligned(16)));
+	static volatile int glPs3BigLevelUsed = 0;
+
+	static void DeleteBitmapData(unsigned char* apData)
+	{
+		if(apData == gvPs3BigLevel) __sync_lock_release(&glPs3BigLevelUsed);
+		else hplDeleteArray(apData);
+	}
+
+	bool cBitmapData::PS3Allocate(int alSize)
+	{
+		if(mpData) DeleteBitmapData(mpData);
+		mpData = NULL;
+		mlSize = 0;
+		if(alSize > 1024 * 1024 && alSize <= kPs3BigLevel && __sync_lock_test_and_set(&glPs3BigLevelUsed, 1) == 0)
+			mpData = gvPs3BigLevel;
+		else
+		{
+			// Exceptions are not reliable here, so ask malloc first.
+			void* pTest = malloc(alSize + 64);
+			if(pTest == NULL) return false;
+			free(pTest);
+			mpData = hplNewArray(unsigned char, alSize);
+		}
+		mlSize = alSize;
+		return true;
+	}
+#else
+	static void DeleteBitmapData(unsigned char* apData) { hplDeleteArray(apData); }
+#endif
+
 	cBitmapData::cBitmapData()
 	{
 		mpData = NULL;
@@ -43,7 +77,7 @@ namespace hpl {
 
 	cBitmapData::~cBitmapData()
 	{
-		if(mpData) hplDeleteArray( mpData );
+		if(mpData) DeleteBitmapData(mpData);
 	}
 	
 
@@ -54,7 +88,7 @@ namespace hpl {
 		unsigned char *pNewData = hplNewArray(unsigned char, alSize);
 		memcpy(pNewData, apData, alSize);
 
-		if(mpData) hplDeleteArray(mpData);
+		if(mpData) DeleteBitmapData(mpData);
 		mpData = pNewData;
 		mlSize = alSize;
 	}

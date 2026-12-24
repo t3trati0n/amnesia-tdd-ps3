@@ -18,6 +18,7 @@
  */
 
 
+#include "impl/OpenALPS3FileCache.h"
 #include "impl/LowLevelSoundOpenAL.h"
 #include "system/String.h"
 #include "impl/OpenALSoundData.h"
@@ -92,6 +93,9 @@ namespace hpl {
 
 	cLowLevelSoundOpenAL::~cLowLevelSoundOpenAL()
 	{
+#if defined(HPL2_PS3)
+		PS3SoundWorkerDrain();
+#endif
 		if(mbInitialized)
 			OAL_Close();
 	}

@@ -127,6 +127,13 @@ namespace hpl {
 		cMatrixf m_mtxLocalTransform;
 
 		tVertexBonePairVec mvVtxBonePairs;
+#if defined(HPL2_PS3)
+	public:
+		bool mbHasPs3Bounds = false;
+		cVector3f mvPs3BoundsMin;
+		cVector3f mvPs3BoundsMax;
+	private:
+#endif
 
 		tMeshColliderVec mvColliders;
 

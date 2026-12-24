@@ -38,6 +38,9 @@
 #define ZLIB_WINAPI
 #include <zlib.h>
 #include <new>
+#include <vector>
+#include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 
 #if defined(_WIN32)
@@ -56,6 +59,297 @@
 namespace hpl {
 
 	#define kSavedDataCRCKey (0x12AD11A1)
+
+#if defined(HPL2_PS3)
+	//////////////////////////////////////////////////////////////////////////
+	// COMPACT XML
+	//////////////////////////////////////////////////////////////////////////
+
+	// A read-only XML tree for save files. TinyXML needs about ten times the
+	// size of the file. This reads the file bit by bit, keeps texts that repeat
+	// once and links with 32 bits (all memory is below 4 GiB), so the tree takes
+	// less than the file does, in pieces that fit between other memory.
+#if defined(__PPU__)
+	typedef unsigned int tCompactXmlLink;
+#else
+	typedef size_t tCompactXmlLink;
+#endif
+
+	struct cCompactXmlAttribute
+	{
+		tCompactXmlLink mName;
+		tCompactXmlLink mValue;
+	};
+
+	class cCompactXmlElement
+	{
+	public:
+		const char* Value() const { return (const char*)(size_t)mName; }
+		const char* Attribute(const char* apName) const
+		{
+			const cCompactXmlAttribute* pAttributes = (const cCompactXmlAttribute*)(size_t)mAttributes;
+			for(int i=0; i<mlAttributes; ++i)
+				if(strcmp((const char*)(size_t)pAttributes[i].mName, apName)==0)
+					return (const char*)(size_t)pAttributes[i].mValue;
+			return NULL;
+		}
+		cCompactXmlElement* FirstChildElement() { return (cCompactXmlElement*)(size_t)mFirstChild; }
+		cCompactXmlElement* FirstChildElement(const char* apName)
+		{
+			cCompactXmlElement* pElem = FirstChildElement();
+			while(pElem && strcmp(pElem->Value(), apName)!=0) pElem = pElem->NextSiblingElement();
+			return pElem;
+		}
+		cCompactXmlElement* NextSiblingElement() { return (cCompactXmlElement*)(size_t)mNext; }
+
+		tCompactXmlLink mName;
+		tCompactXmlLink mAttributes;
+		tCompactXmlLink mFirstChild;
+		tCompactXmlLink mNext;
+		int mlAttributes;
+	};
+
+	class cCompactXml
+	{
+	public:
+		cCompactXml() : mpFile(NULL), mlPos(0), mlEnd(0), mpFree(NULL), mlFree(0), mbNoMemory(false), mpRoot(NULL) {}
+		~cCompactXml()
+		{
+			for(size_t i=0; i<mvBlocks.size(); ++i) free(mvBlocks[i]);
+		}
+
+		cCompactXmlElement* GetRoot() { return mpRoot; }
+
+		size_t GetMemorySize() const { return mvBlocks.size() * kBlockSize; }
+
+		bool Load(const tWString& asFile)
+		{
+			mpFile = fopen(cString::To8Char(asFile).c_str(), "rb");
+			if(mpFile == NULL) return false;
+			setvbuf(mpFile, NULL, _IONBF, 0);
+			mvBuffer.resize(kBufferSize);
+			mvKnown.assign(kKnownTexts, (const char*)NULL);
+			const bool bOk = Parse() && mbNoMemory == false;
+			fclose(mpFile);
+			mpFile = NULL;
+			std::vector<char>().swap(mvBuffer);
+			std::vector<const char*>().swap(mvKnown);
+			return bOk;
+		}
+
+	private:
+		enum { kBlockSize = 256*1024, kBufferSize = 64*1024, kKnownTexts = 8192 };
+
+		static bool IsSpace(int c) { return c==' ' || c=='\t' || c=='\n' || c=='\r'; }
+		static bool IsNameEnd(int c) { return c<=0 || IsSpace(c) || c=='=' || c=='/' || c=='>'; }
+
+		// The next character, or -1 at the end.
+		int Peek()
+		{
+			if(mlPos == mlEnd)
+			{
+				mlPos = 0;
+				mlEnd = fread(&mvBuffer[0], 1, kBufferSize, mpFile);
+				if(mlEnd == 0) return -1;
+			}
+			return (unsigned char)mvBuffer[mlPos];
+		}
+		int Get() { const int c = Peek(); if(c >= 0) ++mlPos; return c; }
+		void SkipSpace() { while(IsSpace(Peek())) ++mlPos; }
+
+		void* Allocate(size_t alSize, size_t alAlign)
+		{
+			size_t lSkip = (alAlign - ((size_t)mpFree & (alAlign - 1))) & (alAlign - 1);
+			if(mpFree == NULL || lSkip + alSize > mlFree)
+			{
+				const size_t lBlock = alSize > kBlockSize ? alSize : (size_t)kBlockSize;
+				char* pBlock = (char*)malloc(lBlock);
+				if(pBlock == NULL) { mbNoMemory = true; return NULL; }
+				mvBlocks.push_back(pBlock);
+				mpFree = pBlock;
+				mlFree = lBlock;
+				lSkip = 0;
+			}
+			char* pData = mpFree + lSkip;
+			mpFree += lSkip + alSize;
+			mlFree -= lSkip + alSize;
+			return pData;
+		}
+
+		// Keeps the text in msText, or finds the same one from before.
+		const char* KeepText()
+		{
+			unsigned int lHash = 2166136261u;
+			for(size_t i=0; i<msText.size(); ++i) lHash = (lHash ^ (unsigned char)msText[i]) * 16777619u;
+			const char*& pKnown = mvKnown[(lHash ^ (lHash >> 16)) & (kKnownTexts - 1)];
+			if(pKnown && strcmp(pKnown, msText.c_str())==0) return pKnown;
+			char* pText = (char*)Allocate(msText.size() + 1, 1);
+			if(pText == NULL) return NULL;
+			memcpy(pText, msText.c_str(), msText.size() + 1);
+			pKnown = pText;
+			return pText;
+		}
+
+		// Decodes the entities in msText.
+		void Decode()
+		{
+			if(msText.find('&') == std::string::npos) return;
+			std::string sOut;
+			for(size_t i=0; i<msText.size(); )
+			{
+				if(msText[i] != '&') { sOut += msText[i++]; continue; }
+				static const struct { const char* mpText; int mlLength; char mChar; } vEntities[] =
+					{ {"&amp;",5,'&'}, {"&lt;",4,'<'}, {"&gt;",4,'>'}, {"&quot;",6,'"'}, {"&apos;",6,'\''} };
+				bool bFound = false;
+				for(int j=0; j<5 && !bFound; ++j)
+				{
+					if(msText.compare(i, vEntities[j].mlLength, vEntities[j].mpText)!=0) continue;
+					sOut += vEntities[j].mChar;
+					i += vEntities[j].mlLength;
+					bFound = true;
+				}
+				if(bFound) continue;
+				if(i+1 < msText.size() && msText[i+1]=='#')
+				{
+					// TinyXML only writes control characters this way.
+					const char* pStart = msText.c_str() + i;
+					char* pEnd = NULL;
+					const unsigned long lCode = pStart[2]=='x' ? strtoul(pStart+3, &pEnd, 16) : strtoul(pStart+2, &pEnd, 10);
+					if(pEnd && *pEnd==';' && lCode < 256)
+					{
+						sOut += (char)lCode;
+						i += (pEnd - pStart) + 1;
+						continue;
+					}
+				}
+				sOut += msText[i++];
+			}
+			msText = sOut;
+		}
+
+		void ReadName()
+		{
+			msText.clear();
+			while(IsNameEnd(Peek())==false) msText += (char)Get();
+		}
+
+		bool Parse()
+		{
+			struct cOpen { cCompactXmlElement* mpElem; cCompactXmlElement* mpLastChild; };
+			std::vector<cOpen> vOpen;
+			std::vector<cCompactXmlAttribute> vAttributes;
+
+			for(;;)
+			{
+				int c;
+				while((c = Get()) >= 0 && c != '<') {}
+				if(c < 0) break;
+				c = Peek();
+				if(c=='?' || c=='!')
+				{
+					// "<!--" ends at "-->", others at the first '>'.
+					char vStart[3] = {0,0,0};
+					for(int i=0; i<3 && Peek()>=0 && Peek()!='>'; ++i) vStart[i] = (char)Get();
+					const bool bComment = vStart[0]=='!' && vStart[1]=='-' && vStart[2]=='-';
+					int lDashes = 0;
+					for(;;)
+					{
+						c = Get();
+						if(c < 0) return false;
+						if(c=='>' && (bComment==false || lDashes >= 2)) break;
+						lDashes = c=='-' ? lDashes + 1 : 0;
+					}
+					continue;
+				}
+				if(c=='/')
+				{
+					if(vOpen.empty()) return false;
+					vOpen.pop_back();
+					continue;
+				}
+
+				cCompactXmlElement* pElem = (cCompactXmlElement*)Allocate(sizeof(cCompactXmlElement), sizeof(tCompactXmlLink));
+				if(pElem == NULL) return false;
+				memset(pElem, 0, sizeof(*pElem));
+				if(vOpen.empty())
+				{
+					if(mpRoot) return false;
+					mpRoot = pElem;
+				}
+				else
+				{
+					cOpen& parent = vOpen.back();
+					if(parent.mpLastChild) parent.mpLastChild->mNext = (tCompactXmlLink)(size_t)pElem;
+					else parent.mpElem->mFirstChild = (tCompactXmlLink)(size_t)pElem;
+					parent.mpLastChild = pElem;
+				}
+				ReadName();
+				pElem->mName = (tCompactXmlLink)(size_t)KeepText();
+				if(pElem->mName == 0) return false;
+
+				vAttributes.clear();
+				for(;;)
+				{
+					SkipSpace();
+					c = Peek();
+					if(c < 0) return false;
+					if(c=='>')
+					{
+						Get();
+						cOpen open = { pElem, NULL };
+						vOpen.push_back(open);
+						break;
+					}
+					if(c=='/')
+					{
+						Get();
+						if(Get()!='>') return false;
+						break;
+					}
+
+					cCompactXmlAttribute attribute;
+					ReadName();
+					attribute.mName = (tCompactXmlLink)(size_t)KeepText();
+					SkipSpace();
+					if(Get()!='=') return false;
+					SkipSpace();
+					const int lQuote = Get();
+					if(lQuote!='"' && lQuote!='\'') return false;
+					msText.clear();
+					while((c = Get()) != lQuote)
+					{
+						if(c < 0) return false;
+						msText += (char)c;
+					}
+					Decode();
+					attribute.mValue = (tCompactXmlLink)(size_t)KeepText();
+					if(attribute.mName == 0 || attribute.mValue == 0) return false;
+					vAttributes.push_back(attribute);
+				}
+				if(vAttributes.empty()) continue;
+				const size_t lSize = vAttributes.size() * sizeof(cCompactXmlAttribute);
+				void* pData = Allocate(lSize, sizeof(tCompactXmlLink));
+				if(pData == NULL) return false;
+				memcpy(pData, &vAttributes[0], lSize);
+				pElem->mAttributes = (tCompactXmlLink)(size_t)pData;
+				pElem->mlAttributes = (int)vAttributes.size();
+			}
+			return mpRoot != NULL && vOpen.empty();
+		}
+
+		FILE* mpFile;
+		size_t mlPos, mlEnd;
+		std::vector<char> mvBuffer;
+		std::vector<const char*> mvKnown;
+		std::string msText;
+		std::vector<char*> mvBlocks;
+		char* mpFree;
+		size_t mlFree;
+		bool mbNoMemory;
+		cCompactXmlElement* mpRoot;
+	};
+#endif
+
 	
 	//////////////////////////////////////////////////////////////////////////
 	// SERIALIZEABLE
@@ -219,7 +513,11 @@ namespace hpl {
 		{
 			for(int i = 0; i < alDepth; ++i)
 			{
+#if defined(HPL2_PS3)
+				if(fputc('\t', apFile) == EOF) return false; // a quarter smaller files
+#else
 				if(fputs("    ", apFile) == EOF) return false;
+#endif
 			}
 			return true;
 		}
@@ -427,6 +725,9 @@ namespace hpl {
 			return MoveFileExW(asTemporary.c_str(), asDestination.c_str(),
 				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 		#else
+		#if defined(HPL2_PS3)
+			cPlatform::RemoveFile(asDestination); // rename() does not replace
+		#endif
 			return rename(cString::To8Char(asTemporary).c_str(),
 				cString::To8Char(asDestination).c_str()) == 0;
 		#endif
@@ -485,7 +786,7 @@ namespace hpl {
 
 	bool cSerializeClass::SaveToFile(iSerializable* apData, const tWString &asFile,const tString &asRoot, bool abCompressAndCrc)
 	{
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// TinyXML's retained save DOM can be tens of MiB for entity-dense maps,
 		// on top of both the live world and its save-data snapshot. The normal
 		// Vita save format is uncompressed XML, so write that same structure as
@@ -778,6 +1079,28 @@ namespace hpl {
 				return false;
 			}
 			glTabs=0;
+		#if defined(HPL2_PS3)
+			if(abCompressedAndCrc == false)
+			{
+				cCompactXml compactXml;
+				if(compactXml.Load(sLoadFile) == false)
+				{
+					Error("Couldn't load saved class file '%s'!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+				tSerializeLoadElement* pRoot = compactXml.GetRoot();
+				tSerializeLoadElement* pClassElem = pRoot ? pRoot->FirstChildElement("class") : NULL;
+				if(pClassElem == NULL)
+				{
+					Error("Serialized file '%s' has no root class element!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+				LoadFromElement(apData, pClassElem);
+				return true;
+			}
+			Error("Compressed saves are not supported.\n");
+			return false;
+		#else
 			// Keep the document scoped so an allocation failure in TinyXML or
 			// reflected materialization cannot leak the partial DOM.
 			TiXmlDocument xmlDoc;
@@ -878,6 +1201,7 @@ namespace hpl {
 			LoadFromElement(apData,pClassElem);
 			xmlDoc.Clear();
 			return true;
+		#endif
 		}
 		catch(const std::bad_alloc&)
 		{
@@ -893,7 +1217,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cSerializeClass::LoadFromElement(iSerializable* apData, TiXmlElement *apElement,
+	void cSerializeClass::LoadFromElement(iSerializable* apData, tSerializeLoadElement *apElement,
 											bool abIsPointer)
 	{
 		if(apData == NULL || apElement == NULL) return;
@@ -907,7 +1231,7 @@ namespace hpl {
 			++glTabs;
 		}
 
-		TiXmlElement *pMemberElem = apElement->FirstChildElement();
+		tSerializeLoadElement *pMemberElem = apElement->FirstChildElement();
 		for(; pMemberElem != NULL; pMemberElem = pMemberElem->NextSiblingElement())
 		{
 			tString sMainType = pMemberElem->Value();
@@ -1554,7 +1878,7 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 
-	void cSerializeClass::LoadVariable(TiXmlElement *apElement, iSerializable* apData,
+	void cSerializeClass::LoadVariable(tSerializeLoadElement *apElement, iSerializable* apData,
 										cSerializeSavedClass *apClass)
 	{
 		tString sName = cString::ToString(apElement->Attribute("name"),"");
@@ -1571,7 +1895,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cSerializeClass::LoadArray(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
+	void cSerializeClass::LoadArray(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
 	{
 		tString sName = cString::ToString(apElement->Attribute("name"),"");
 		tString sClassType = cString::ToString(apElement->Attribute("class_type"),"");
@@ -1595,7 +1919,7 @@ namespace hpl {
 			size_t lClassSize = pClass->mlSize;
 
 			size_t lCount=0;
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement(),++lCount)
 			{
 				size_t lOffset = lCount * lClassSize;
@@ -1607,7 +1931,7 @@ namespace hpl {
 		else if(pField->mType == eSerializeType_ClassPointer)
 		{
 			size_t lCount=0;
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement(),++lCount)
 			{
 				size_t lOffset = sizeof(void*) * lCount;
@@ -1636,7 +1960,7 @@ namespace hpl {
 		else
 		{
 			size_t lCount=0;
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement(),++lCount)
 			{
 				const char* sVal = pVarElem->Attribute("val");
@@ -1655,7 +1979,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cSerializeClass::LoadClass(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
+	void cSerializeClass::LoadClass(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
 	{
 		tString sName = cString::ToString(apElement->Attribute("name"),"");
 
@@ -1671,7 +1995,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cSerializeClass::LoadClassPointer(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
+	void cSerializeClass::LoadClassPointer(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
 	{
 		tString sName = cString::ToString(apElement->Attribute("name"),"");
 		tString sType = cString::ToString(apElement->Attribute("type"),"");
@@ -1710,7 +2034,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cSerializeClass::LoadContainer(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
+	void cSerializeClass::LoadContainer(tSerializeLoadElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass)
 	{
 		tString sName = cString::ToString(apElement->Attribute("name"),"");
 		eSerializeType type = cString::ToInt(apElement->Attribute("type"),eSerializeMainType_NULL);
@@ -1734,7 +2058,7 @@ namespace hpl {
 			cSerializeSavedClass *pSavedClass = GetClass(sClassType);
 			if(pSavedClass==NULL) return;
 
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement())
 			{
 				if(gbLog) Log("%sCreating element class %s\n",GetTabs(),sClassType.c_str());
@@ -1770,7 +2094,7 @@ namespace hpl {
 			    pCont->Clear();
             }
 
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement())
 			{
 				tString sClassType = cString::ToString(pVarElem->Attribute("type"),"");
@@ -1790,7 +2114,7 @@ namespace hpl {
 		{
 			pCont->Clear();
 
-			TiXmlElement *pVarElem = apElement->FirstChildElement();
+			tSerializeLoadElement *pVarElem = apElement->FirstChildElement();
 			for(; pVarElem != NULL; pVarElem = pVarElem->NextSiblingElement())
 			{
 				const char* sVal = pVarElem->Attribute("val");

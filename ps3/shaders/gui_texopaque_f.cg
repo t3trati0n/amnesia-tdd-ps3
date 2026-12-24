@@ -1,0 +1,10 @@
+// Textured GUI for screen copies, whose alpha byte is undefined: colour from
+// the texture, alpha from the vertex colour only. This replaces the texture
+// remap that forced alpha to one, which RPCS3 kept applying to later GUI
+// draws (in-game menu text came out as solid blocks).
+float4 main(float4 vColor : COLOR0,
+            float4 vTexCoord0 : TEXCOORD0,
+            uniform sampler2D uTexture : TEXUNIT0) : COLOR
+{
+	return float4(tex2D(uTexture, vTexCoord0.xy).rgb * vColor.rgb, vColor.a);
+}

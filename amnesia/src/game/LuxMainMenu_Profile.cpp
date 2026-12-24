@@ -297,6 +297,9 @@ void cLuxMainMenu_Profile::AddProfilesInListBox()
 	tWStringListIt it = lstFolders.begin();
 	for(; it != lstFolders.end(); ++it)
 	{
+#if defined(HPL2_PS3)
+		if(*it == _W("mapcache")) continue;	// see WorldLoaderHplMap.cpp
+#endif
 		cLuxGameProfile* pProfile = hplNew(cLuxGameProfile, ());
 		pProfile->msName = *it;
 		pProfile->mCreationDate = cPlatform::FileCreationDate(gpBase->msBaseSavePath+pProfile->msName);

@@ -18,6 +18,9 @@
  */
 
 #include "LuxMainMenu_Options.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "LuxMap.h"
 #include "LuxMapHandler.h"
@@ -511,7 +514,7 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 														   vToggleButtonStrings[0],
 														   apTab);
 	mpBToggleShowGfxOptions->AddCallback(eGuiMessage_ButtonPressed, this, kGuiCallback(PressToggleShowGfxOptions));
-	SetUpInput(NULL, mpBToggleShowGfxOptions, true, _W(""));
+	SetUpInput(NULL, mpBToggleShowGfxOptions, false, _W(""));
 	for(int i=0;i<(int)vToggleButtonStrings.size();++i)
 	{
 		float fStringLength = mpBToggleShowGfxOptions->GetDefaultFontType()->GetLength(mpBToggleShowGfxOptions->GetDefaultFontSize(), 
@@ -600,9 +603,15 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		mpChBLimitFPS = mpGuiSet->CreateWidgetCheckBox(
 			vPosInGroup + cVector3f(mpChBVSync->GetSize().x + 35,
 				fCheckY, 0), 0,
+#if defined(HPL2_PS3)
+			_W("30 FPS limit"), pGroup);
+		SetUpInput(NULL, mpChBLimitFPS, false,
+			_W("Steady 30 FPS. Needs V-sync."));
+#else
 			_W("60 FPS limit"), pGroup);
 		SetUpInput(NULL, mpChBLimitFPS, false,
 			_W("Disable for high-refresh-rate and uncapped rendering."));
+#endif
 #else
 		// Android presentation is controlled by the platform compositor. Do not
 		// create a redundant V-sync widget; the persisted value is forced off.
@@ -833,9 +842,38 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 
 	cVector2f vGroupSize = cVector2f(520, 70);
 
+#if defined(HPL2_PS3)
+	////////////////////////////
+	// The effects of the SPUs, see PS3Aa.cpp
+	cWidgetGroup *pGroup = mpGuiSet->CreateWidgetGroup(vPos, vGroupSize, _W("PS3 effects"), pMainFrame);
+	{
+		const tWString vNames[3] = { _W("Anti-aliasing"), kTranslate("OptionsMenu", "SSAO"), kTranslate("OptionsMenu", "Bloom") };
+		const tWString vTips[3] = {
+			_W("Smooths jagged edges."),
+			_W("Soft shadows in corners."),
+			_W("Glow around bright lights.") };
+		cVector3f vPosInGroup = cVector3f(15, 15, 0.1f);
+		for(int i=0; i<3; ++i)
+		{
+			pLabel = mpGuiSet->CreateWidgetLabel(vPosInGroup, -1, vNames[i], pGroup);
+			mvCBPs3Effects[i] = mpGuiSet->CreateWidgetComboBox(cVector3f(0,pLabel->GetSize().y+5,0), cVector2f(100,25), _W(""), pLabel);
+			SetUpInput(pLabel, mvCBPs3Effects[i], false, vTips[i]);
+			mvCBPs3Effects[i]->AddItem(kTranslate("Launcher", "Off"));
+			mvCBPs3Effects[i]->AddItem(kTranslate("OptionsMenu", "Low"));
+			mvCBPs3Effects[i]->AddItem(kTranslate("OptionsMenu", "Medium"));
+			mvCBPs3Effects[i]->AddItem(kTranslate("OptionsMenu", "High"));
+			vPosInGroup.x += fItemSep;
+		}
+	}
+	vPos.y += pGroup->GetSize().y + 10;
+#endif
+
 	////////////////////////////
 	// Texture
-	cWidgetGroup *pGroup = mpGuiSet->CreateWidgetGroup(vPos, vGroupSize, kTranslate("OptionsMenu","Material"), pMainFrame);
+#if !defined(HPL2_PS3)
+	cWidgetGroup *
+#endif
+	pGroup = mpGuiSet->CreateWidgetGroup(vPos, vGroupSize, kTranslate("OptionsMenu","Material"), pMainFrame);
 	{
 		float fBorderSize = 15;
 		cVector3f vPosInGroup = cVector3f(fBorderSize, fBorderSize, 0.1f);
@@ -937,7 +975,13 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		if(fMaxWidth < mpChBBloom->GetSize().x)
 			fMaxWidth = mpChBBloom->GetSize().x;
 
+#if defined(HPL2_PS3)
+		// It has its own box below, with levels.
+		mpChBBloom->SetVisible(false);
+		mpChBBloom->SetEnabled(false);
+#else
 		vPosInGroup.y += mpChBBloom->GetSize().y + fInputSep;
+#endif
 
 		// ImageTrail
 		mpChBImageTrail = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, kTranslate("OptionsMenu","ImageTrail"), pGroup);
@@ -1017,6 +1061,12 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		mpCBSSAOResolution->AddItem(kTranslate("OptionsMenu", "Medium"));
 		mpCBSSAOResolution->AddItem(kTranslate("OptionsMenu", "High"));
 	}
+#if defined(HPL2_PS3)
+	// Its place is taken by the effects at the top.
+	pGroup->SetVisible(false);
+	pGroup->SetEnabled(false);
+	vPos.y -= pGroup->GetSize().y + 10;
+#endif
 
 	vPos.y += pGroup->GetSize().y + 10;
 
@@ -1042,7 +1092,12 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 		mpChEdgeSmooth = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, kTranslate("OptionsMenu","FullscreenSmooth"), pGroup);
 		SetUpInput(NULL, mpChEdgeSmooth, true, kTranslate("OptionsMenu","EdgeSmoothTip"));
 
+#if defined(HPL2_PS3)
+		mpChEdgeSmooth->SetVisible(false);
+		mpChEdgeSmooth->SetEnabled(false);
+#else
 		vPosInGroup.y += mpChEdgeSmooth->GetSize().y + 10;
+#endif
 
 		mpChBRefraction = mpGuiSet->CreateWidgetCheckBox(vPosInGroup, 0, kTranslate("OptionsMenu", "Refraction"), pGroup);
 		SetUpInput(NULL, mpChBRefraction, true, kTranslate("OptionsMenu", "RefractionTip"));
@@ -1152,6 +1207,29 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 
 		mpChBRefraction->SetFocusNavigation(eUIArrow_Up, mpChEdgeSmooth);
 	}
+#if defined(HPL2_PS3)
+	{
+		// The new ones are at the top. Around the hidden ones.
+		iWidget *vBelow[3] = { mpCBTextureFilter, mpCBAnisotropy, mpCBParallaxQuality };
+		for(int i=0; i<3; ++i)
+		{
+			mvCBPs3Effects[i]->SetFocusNavigation(eUIArrow_Down, vBelow[i]);
+			vBelow[i]->SetFocusNavigation(eUIArrow_Up, mvCBPs3Effects[i]);
+			if(i > 0) mvCBPs3Effects[i]->SetFocusNavigation(eUIArrow_Left, mvCBPs3Effects[i-1]);
+			if(i < 2) mvCBPs3Effects[i]->SetFocusNavigation(eUIArrow_Right, mvCBPs3Effects[i+1]);
+		}
+		mpChBShadows->SetFocusNavigation(eUIArrow_Down, mpChBImageTrail);
+		mpChBImageTrail->SetFocusNavigation(eUIArrow_Up, mpChBShadows);
+		mpChBImageTrail->SetFocusNavigation(eUIArrow_Right, mpChBSepia);
+		mpChBImageTrail->SetFocusNavigation(eUIArrow_Down, mpChBRefraction);
+		mpChBSepia->SetFocusNavigation(eUIArrow_Left, mpChBImageTrail);
+		mpChBRadialBlur->SetFocusNavigation(eUIArrow_Down, mpChBWorldReflection);
+		mpChBRefraction->SetFocusNavigation(eUIArrow_Up, mpChBImageTrail);
+		mpChBRefraction->SetFocusNavigation(eUIArrow_Right, mpChBWorldReflection);
+		mpChBWorldReflection->SetFocusNavigation(eUIArrow_Up, mpChBRadialBlur);
+		mpChBWorldReflection->SetFocusNavigation(eUIArrow_Left, mpChBRefraction);
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -1665,6 +1743,11 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 			cLuxPostEffectHandler *pPostEffects = gpBase->mpPostEffectHandler;
 			// Bloom
 			mpChBBloom->SetChecked(aObj.GetVarBool("BloomActive"), false);
+#if defined(HPL2_PS3)
+			mvCBPs3Effects[ePS3Effect_AntiAliasing]->SetSelectedItem(aObj.GetVarInt("PS3AntiAliasing"), true, false);
+			mvCBPs3Effects[ePS3Effect_Shading]->SetSelectedItem(aObj.GetVarInt("PS3Shading"), true, false);
+			mvCBPs3Effects[ePS3Effect_Bloom]->SetSelectedItem(aObj.GetVarInt("PS3Bloom"), true, false);
+#endif
 			// ImageTrail
 			mpChBImageTrail->SetChecked(aObj.GetVarBool("ImageTrailActive"), false); 
 			// Sepia
@@ -2003,6 +2086,14 @@ void cLuxMainMenu_Options::ApplyChanges()
 #else
 			// Bloom
 			pMapHdlr->GetPostEffect_Bloom()->SetDisabled(mpChBBloom->IsChecked()==false);
+#if defined(HPL2_PS3)
+			for(int i=0; i<ePS3Effect_LastEnum; ++i)
+			{
+				const int lLevel = mvCBPs3Effects[i]->GetSelectedItem();
+				if(lLevel != gvPS3Effects[i]) gbPS3EffectsChosen = true;
+				PS3SetEffect(i, lLevel);
+			}
+#endif
 			// ImageTrail
 			pMapHdlr->GetPostEffect_ImageTrail()->SetDisabled(mpChBImageTrail->IsChecked()==false);
 			// Sepia
@@ -2587,7 +2678,14 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 		// PostEffects
 		cLuxMapHandler* pMapHdlr = gpBase->mpMapHandler;
 		cLuxPostEffectHandler *pPostEffects = gpBase->mpPostEffectHandler;
+#if defined(HPL2_PS3)
+		aObj.AddVarBool("BloomActive", PS3BloomEnabled());
+		aObj.AddVarInt("PS3AntiAliasing", gvPS3Effects[ePS3Effect_AntiAliasing]);
+		aObj.AddVarInt("PS3Shading", gvPS3Effects[ePS3Effect_Shading]);
+		aObj.AddVarInt("PS3Bloom", gvPS3Effects[ePS3Effect_Bloom]);
+#else
 		aObj.AddVarBool("BloomActive", pMapHdlr->GetPostEffect_Bloom()->IsDisabled()==false);
+#endif
 		aObj.AddVarBool("ImageTrailActive", pMapHdlr->GetPostEffect_ImageTrail()->IsDisabled()==false);
 		aObj.AddVarBool("SepiaActive", pMapHdlr->GetPostEffect_Sepia()->IsDisabled()==false);
 		aObj.AddVarBool("RadialBlurActive", pMapHdlr->GetPostEffect_RadialBlur()->IsDisabled()==false);
@@ -2701,7 +2799,14 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 
 		/////////////////
 		// PostEffects
+#if defined(HPL2_PS3)
+		aObj.AddVarBool("BloomActive", mvCBPs3Effects[ePS3Effect_Bloom]->GetSelectedItem() > 0);
+		aObj.AddVarInt("PS3AntiAliasing", mvCBPs3Effects[ePS3Effect_AntiAliasing]->GetSelectedItem());
+		aObj.AddVarInt("PS3Shading", mvCBPs3Effects[ePS3Effect_Shading]->GetSelectedItem());
+		aObj.AddVarInt("PS3Bloom", mvCBPs3Effects[ePS3Effect_Bloom]->GetSelectedItem());
+#else
 		aObj.AddVarBool("BloomActive", mpChBBloom->IsChecked());
+#endif
 		aObj.AddVarBool("ImageTrailActive", mpChBImageTrail->IsChecked());
 		aObj.AddVarBool("SepiaActive", mpChBSepia->IsChecked());
 		aObj.AddVarBool("RadialBlurActive", mpChBRadialBlur->IsChecked());

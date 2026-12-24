@@ -490,7 +490,8 @@ namespace hpl {
 
 		bool CreatePrograms();
 		iGpuProgram *CreateInlineProgram(const tString& asName,
-			iGpuShader **appVertexShader, iGpuShader **appFragmentShader);
+			iGpuShader **appVertexShader, iGpuShader **appFragmentShader,
+			const char *apFragmentSourceOverride = NULL);
 		void DestroyInlineProgram(iGpuProgram *&apProgram,
 			iGpuShader *&apVertexShader, iGpuShader *&apFragmentShader);
 		void ResolveForwardProgramVariables(iGpuProgram *apProgram,
@@ -605,6 +606,117 @@ namespace hpl {
 		iGpuShader *mpForwardSharedDiffuseAlphaVertexShader;
 		iGpuShader *mpForwardSharedDiffuseAlphaFragmentShader;
 		cForwardProgramVars mForwardSharedDiffuseAlphaVars;
+#if defined(HPL2_PS3)
+		// Solid programs specialized by light count (0..4) and maps (0/1).
+		iGpuProgram *mvPs3SolidProgram[5][2];
+		iGpuShader *mvPs3SolidVertexShader[5][2];
+		iGpuShader *mvPs3SolidFragmentShader[5][2];
+		cForwardProgramVars mvPs3SolidVars[5][2];
+		// Short solid programs: lights, maps, spot cones, aux map use.
+		struct cPs3FastSolid
+		{
+			cPs3FastSolid() : mpProgram(NULL), mpVertexShader(NULL),
+				mpFragmentShader(NULL), mlFalloffScale(-1), mlFalloffBias(-1),
+				mlSpecularAlpha(-1), mlLantern(-1), mlGoboX(-1), mlGoboY(-1), mlGoboW(-1), mlFrame(-1), mbTried(false) {}
+			iGpuProgram *mpProgram;
+			iGpuShader *mpVertexShader;
+			iGpuShader *mpFragmentShader;
+			cForwardProgramVars mVars;
+			int mlFalloffScale, mlFalloffBias, mlSpecularAlpha, mlLantern;
+			int mlGoboX, mlGoboY, mlGoboZ, mlGoboW;
+			int mlSpot;
+			int mlFrame;
+			bool mbTried;
+		};
+		cPs3FastSolid mvPs3FastSolid[5][3][5][5];
+		// Shadow maps of the spotlights around, drawn again only when something
+		// in them moves.
+		struct cPs3Shadow
+		{
+			iLight *mpLight;
+			iTexture *mpTexture;
+			iDepthStencilBuffer *mpDepth;
+			iFrameBuffer *mpFrameBuffer;
+			cShadowMapData mData;
+			bool mbReady;
+			int mlCheckedFrame;
+			int mlWantedFrame;
+		};
+		enum { kPs3Shadows = 6 };
+		cPs3Shadow mvPs3Shadows[kPs3Shadows];
+		iTexture *mpPs3ShadowColor;
+		cWorld *mpPs3ShadowWorld;
+		bool CreatePs3DepthProgram();
+		void MeasurePs3Halos();
+		struct cPs3Halo { float mfAlpha, mfTarget; int mlFrame; cMatrixf m_mtxSource; };
+		std::map<iRenderable*, cPs3Halo> m_mapPs3Halos;
+		std::vector<iRenderable*> mvPs3HaloSets[4];
+		unsigned int mlPs3HaloSet;
+		iGpuProgram *mpPs3ShadowProgram;
+		iGpuShader *mpPs3ShadowVertexShader;
+		iGpuShader *mpPs3ShadowFragmentShader;
+		int mvPs3ShadowVars[3];
+		int mlPs3ShadowState;		// 0 not tried yet, 1 ready, -1 off
+		int mlPs3ShadowDraws;
+		bool CreatePs3Shadows();
+		void DestroyPs3Shadows();
+		void RenderPs3Shadows();
+		void RenderPs3ShadowMap(cPs3Shadow& aShadow);
+		int FindPs3Shadow(iLight *apLight) const;
+		// Short programs for the other passes, see ePs3FastEffect.
+		struct cPs3FastEffect
+		{
+			enum { eAlpha, eFogStartLength, eFogFalloff, eFogDensity, eBlend,
+				eSceneTexel, eDistortionTimeBlend, eDistortionAlpha, eSceneSize,
+				eRadial, eSepiaAmount, eSourceAlpha, eWaves, eProjection,
+				eBehindMax, eFogColor, eUp, eFresnel, eAoTexel, eAoDepth, eAoRadius, eVarCount };
+			cPs3FastEffect() : mpProgram(NULL), mpVertexShader(NULL),
+				mpFragmentShader(NULL), mbTried(false) {}
+			iGpuProgram *mpProgram;
+			iGpuShader *mpVertexShader;
+			iGpuShader *mpFragmentShader;
+			int mvVars[eVarCount];
+			bool mbTried;
+		};
+		cPs3FastEffect mvPs3FastEffect[6][64];
+		// Darker corners, at half the size of the scene.
+		iTexture *mpPs3AoColor;
+		iFrameBuffer *mpPs3AoFrameBuffer;
+		bool mbPs3AoTried;
+		void DrawPs3Occlusion();
+		iTexture *mpPs3DepthTexture;	// this frame's, once nothing solid is left to draw
+		int mlPs3DepthFrame;
+		cVector3f GetPs3DepthScale(float& afBias) const;
+		// What lies behind the water, copied before the first water is drawn.
+		iTexture *mpPs3BehindWater;
+		iTexture *mpPs3AaTexture;	// the picture before this one, from the SPUs
+		int mlPs3AaFrame;			// when it was sent
+		bool mbPs3AaGamma;
+		int mlPs3BehindWaterFrame;
+		bool DrawPs3Water(iRenderable *apObject, cMaterial *apMaterial);
+		// The gamma curve is already in the effects target this frame.
+		bool mbPs3GammaResolved;
+		bool mbPs3BloomReady;
+		int GetPs3GammaCurve(float& afBlend) const;
+		bool Ps3FastEffectsEnabled() const;
+		cPs3FastEffect *GetPs3FastEffect(int alEffect, int alVariant);
+		bool SetupPs3FastTranslucent(cMaterial *apMaterial, bool abFog,
+			float afAlpha, float afCoverage,
+			bool abSoft = false);
+		cPs3FastSolid *GetPs3FastSolid(int alLights, int alMaps, int alSpot,
+			int alKind);
+		// Which spotlight shines through a picture (a window, water), or -1.
+		// and which one casts shadows; sets the kind of shader that needs.
+		int FindPs3Gobo(const cSelectedLight *apSelectedLights, int alCount,
+			int& alSpot, int& alShadow) const;
+		void SetupPs3FastFog(cPs3FastSolid& aSolid);
+		void UploadPs3FastLights(cPs3FastSolid& aSolid,
+			const cSelectedLight *apSelectedLights, int alSelectedCount,
+			const cColor& aBoxAmbient, int alGobo);
+		const cVitaForwardFrameLightUploadPacket& GetFrameLightPacket(
+			const cSelectedLight& aLight,
+			cVitaForwardFrameLightUploadPacket& aFallback);
+#endif
 		iGpuProgram *mpLitDecalProgram;
 		iGpuShader *mpLitDecalVertexShader;
 		iGpuShader *mpLitDecalFragmentShader;
@@ -675,6 +787,26 @@ namespace hpl {
 		iFrameBuffer *mpImageTrailHistoryFrameBuffer;
 		iTexture *mpSceneEffectsResolveTexture;
 		iFrameBuffer *mpSceneEffectsResolveFrameBuffer;
+#if defined(HPL2_PS3)
+		/** Scene targets in several sizes. The renderer picks one every frame,
+		 *  from the time the GPU needed for the last ones. */
+		struct cPs3SceneSet
+		{
+			int mlWidth, mlHeight;
+			iTexture *mpColor;
+			iDepthStencilBuffer *mpDepth;
+			iFrameBuffer *mpFrameBuffer;
+			iTexture *mpResolve;
+			iFrameBuffer *mpResolveFrameBuffer;
+			iTexture *mpDepthTexture;
+		};
+		std::vector<cPs3SceneSet> mvPs3SceneSets;
+		int mlPs3SceneSet;
+		void CreatePs3SceneSets();
+		void DestroyPs3SceneSet(cPs3SceneSet& aSet);
+		void SelectPs3SceneSet(int alSet);
+		void UpdatePs3SceneSize();
+#endif
 		iVertexBuffer *mpScenePostQuad;
 		bool mbScenePostResourcesReady;
 		bool mbScenePostFrameActive;

@@ -40,7 +40,7 @@ namespace hpl {
 
 		bool Simulate(float afTimeStep);
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		void SetVitaNewton30HzDiagnosticsEnabled(bool abEnabled);
 		bool GetVitaNewton30HzDiagnosticsEnabled() const;
 		float GetVitaNewtonExternalForceScale() const;
@@ -128,7 +128,7 @@ namespace hpl {
 		cVector3f mvGravity;
 		float mfMaxTimeStep;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		int mlVitaTicksUntilIdleMaintenance;
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		cVitaNewton30HzCadence mVitaNewton30HzCadence;

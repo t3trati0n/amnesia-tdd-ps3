@@ -198,6 +198,9 @@ private:
 	cWidgetCheckBox *mpChBInsanity;
 
 	cWidgetCheckBox *mpChBSSAO;
+#if defined(HPL2_PS3)
+	cWidgetComboBox *mvCBPs3Effects[3];	// ePS3Effect
+#endif
 	cWidgetComboBox *mpCBSSAOSamples;
 	cWidgetComboBox *mpCBSSAOResolution;
 

@@ -20,7 +20,7 @@
 #include "LuxPostEffects.h"
 
 #include "LuxMapHandler.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "graphics/RendererVitaForward.h"
 #endif
 
@@ -60,7 +60,7 @@ cLuxPostEffect_Insanity::cLuxPostEffect_Insanity(cGraphics *apGraphics, cResourc
 	mfZoomAlpha = 0.0f;
 	mfWaveSpeed = 0.0f;
 
-#if !defined(HPL2_VITA)
+#if !defined(HPL2_VITA) && !defined(HPL2_FORWARD_RENDERER)
 	//////////////////////////////
 	// Create program
 	cParserVarContainer vars;
@@ -151,7 +151,7 @@ void cLuxPostEffect_Insanity::OnSetActive(bool abX)
 
 void cLuxPostEffect_Insanity::SyncVitaRenderer()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	if(mvAmpMaps.empty()) return;
 	int lAmp0 = (int)mfAnimCount;
 	if(lAmp0 < 0 || lAmp0 >= (int)mvAmpMaps.size()) lAmp0 = 0;
@@ -228,7 +228,7 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 	: iLuxPostEffect(apGraphics, apResources), mpProgram(NULL),
 	  mpVertexShader(NULL), mpFragmentShader(NULL)
 {
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Vita's fixed 960x544 output never enters the ultrawide correction range,
 	// and its single-target forward renderer has no rectangle-texture post input.
 	// Leave the effect explicitly not ready instead of asking vitaShaRK to
@@ -397,12 +397,12 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	// Create post effects
 	mpInsanity = hplNew(cLuxPostEffect_Insanity, (pGraphics, pResources) );
 	AddEffect(mpInsanity, 25);
-	#if defined(__ANDROID__) || defined(HPL2_VITA)
+	#if defined(__ANDROID__) || defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Both distortion inputs start at zero. Avoid a neutral full-screen copy
 	// until gameplay supplies a visible insanity effect. Vita fuses visible
 	// distortion into the renderer-owned final composite instead.
 	mpInsanity->SetActive(false);
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Keep the legacy composite entry disabled. The renderer consumes the state
 	// directly without adding another GXM scene.
 	mpInsanity->SetDisabled(true);
@@ -416,7 +416,7 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	// final display coordinates; the viewport GUI is still drawn afterwards.
 	mpUltrawide = hplNew(cLuxPostEffect_Ultrawide, (pGraphics, pResources) );
 	AddEffect(mpUltrawide, 1000);
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mpUltrawide->SetActive(false);
 	mpUltrawide->SetDisabled(true);
 	#else
@@ -450,7 +450,7 @@ void cLuxPostEffectHandler::OnStart()
 
 void cLuxPostEffectHandler::Update(float afTimeStep)
 {
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The standard composite remains disabled. Active insanity effects still
 	// advance through the common loop below and publish to the renderer-owned
 	// fused pass exactly once per frame.
@@ -472,7 +472,7 @@ void cLuxPostEffectHandler::Update(float afTimeStep)
 	{
 		iLuxPostEffect *pPostEffect = mvPostEffects[i];
 
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		// Disabled suppresses the legacy composite entry, but the renderer-owned
 		// fused path still needs the authored animation clock while gameplay has
 		// the insanity effect active.
@@ -500,7 +500,7 @@ void cLuxPostEffectHandler::LoadMainConfig()
 {
 	cConfigFile *pMainCfg = gpBase->mpMainConfig;
 
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	(void)pMainCfg;
 	// This flag controls only the legacy multi-pass object on Vita.
 	mpInsanity->SetDisabled(true);

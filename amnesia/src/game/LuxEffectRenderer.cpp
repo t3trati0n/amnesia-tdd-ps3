@@ -57,7 +57,7 @@ cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
 	// public module alive (gameplay code queues highlights unconditionally), but
 	// make the deferred-only drawing path a safe no-op until the Vita renderer
 	// advertises equivalent attachments.
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mpDeferredAccumBuffer = NULL;
 	mpFrameBufferColor = NULL;
 	mpOutlineColorTexture = NULL;
@@ -211,7 +211,7 @@ void cLuxEffectRenderer::Reset()
 
 void cLuxEffectRenderer::ReleaseScreenSizeResources()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	return;
 #endif
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
@@ -230,7 +230,7 @@ void cLuxEffectRenderer::ReleaseScreenSizeResources()
 
 void cLuxEffectRenderer::OnScreenSizeChanged()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	return;
 #endif
 	// Make the refresh idempotent. A failed display request may fall back to a
@@ -392,7 +392,7 @@ void cLuxEffectRenderer::RenderSolid(cRendererCallbackFunctions* apFunctions)
 
 void cLuxEffectRenderer::RenderTrans(cRendererCallbackFunctions* apFunctions)
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	(void)apFunctions;
 	return;
 #endif

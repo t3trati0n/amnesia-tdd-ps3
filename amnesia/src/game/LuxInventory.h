@@ -438,7 +438,7 @@ private:
 	cGuiGfxElement *mpScreenGfx;
 	iTexture *mpScreenBgTexture;
 	cGuiGfxElement *mpScreenBgGfx;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	bool mbBackgroundCapturePending;
 #endif
 

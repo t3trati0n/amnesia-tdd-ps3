@@ -18,6 +18,9 @@
  */
 
 #include "engine/Engine.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 #include "system/System.h"
 #include "sound/Sound.h"
@@ -549,7 +552,17 @@ namespace hpl {
 			{
 				//////////////////////////
 				//Update logic.
+#if defined(HPL2_PS3)
+				// The clock and the display drift against each other, which gives
+				// some frames no game step and others two.
+				PS3SetFrameLock(mbLimitFPS);
+				int lRefreshes = PS3TakeShownRefreshes();
+				const bool bByRefresh = lRefreshes > 0;
+				if(lRefreshes > 4) lRefreshes = 4;
+				while((bByRefresh ? lRefreshes-- > 0 : mpLogicTimer->WantUpdate()) && !GetGameIsDone())
+#else
 				while(mpLogicTimer->WantUpdate() && !GetGameIsDone())
+#endif
 				{
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 					const SceUInt64 lLogicUpdateStart =
@@ -635,6 +648,9 @@ namespace hpl {
 #endif
 				}
 				mpLogicTimer->EndUpdateLoop();
+#if defined(HPL2_PS3)
+				if(bByRefresh) mpLogicTimer->Reset();
+#endif
 			}
 
 			//if(GetGameIsDone()) Log("1\n");
@@ -659,7 +675,15 @@ namespace hpl {
 				STOP_TIMING(WaitAndFinishRendering)
 
 				START_TIMING(SwapBuffers)
+				{
+#if defined(HPL2_PS3)
+				cPS3ProfScope ps3Prof("swap (waits for GPU)");
+#endif
 				mpGraphics->GetLowLevel()->SwapBuffers();
+				}
+#if defined(HPL2_PS3)
+				PS3ProfFrame();
+#endif
 				STOP_TIMING(SwapBuffers)
 				
 				//Log("Swap done: %d\n", cPlatform::GetApplicationTime());
@@ -720,7 +744,12 @@ namespace hpl {
 				const SceUInt64 lOnDrawStart = sceKernelGetSystemTimeWide();
 #endif
 				START_TIMING(OnDraw)
+					{
+#if defined(HPL2_PS3)
+					cPS3ProfScope ps3Prof("render: OnDraw");
+#endif
 					mpUpdater->RunMessage(eUpdateableMessage_OnDraw, mfFrameTime);
+					}
 				STOP_TIMING(OnDraw)
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				const SceUInt64 lOnDrawEnd = sceKernelGetSystemTimeWide();
@@ -734,7 +763,12 @@ namespace hpl {
 				const SceUInt64 lSceneRenderStart = sceKernelGetSystemTimeWide();
 #endif
 				START_TIMING(RenderAll)
+					{
+#if defined(HPL2_PS3)
+					cPS3ProfScope ps3Prof("render: scene");
+#endif
 					mpScene->Render(mfFrameTime, tSceneRenderFlag_All);
+					}
 				STOP_TIMING(RenderAll)
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				const SceUInt64 lSceneRenderEnd = sceKernelGetSystemTimeWide();
@@ -748,7 +782,12 @@ namespace hpl {
 				const SceUInt64 lPostRenderStart = sceKernelGetSystemTimeWide();
 #endif
 				START_TIMING(PostRender)
+					{
+#if defined(HPL2_PS3)
+					cPS3ProfScope ps3Prof("render: OnPostRender");
+#endif
 					mpUpdater->RunMessage(eUpdateableMessage_OnPostRender, mfFrameTime);
+					}
 				STOP_TIMING(PostRender)
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				const SceUInt64 lPostRenderEnd = sceKernelGetSystemTimeWide();

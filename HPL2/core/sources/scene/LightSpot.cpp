@@ -32,7 +32,7 @@
 #include "engine/Engine.h"
 
 #include "system/String.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "system/LowLevelSystem.h"
 #endif
 
@@ -78,7 +78,7 @@ namespace hpl {
 		m_mtxViewProj = cMatrixf::Identity;
 		m_mtxProjection = cMatrixf::Identity;
 
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		// Retain the authored spotlight ramp as a compact mode without creating a
 		// 1D texture on native GXM.
 		mpSpotFalloffMap = NULL;
@@ -232,7 +232,7 @@ namespace hpl {
 		}
 	}
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	void cLightSpot::SetVitaSpotFalloffMapName(const tString& asMapName)
 	{
 		mVitaSpotFalloffMode =

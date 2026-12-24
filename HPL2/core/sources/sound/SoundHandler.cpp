@@ -30,6 +30,10 @@
 #include "sound/SoundEntityData.h"
 #include "resources/SoundEntityManager.h"
 
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
+
 #include "scene/World.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/PhysicsBody.h"
@@ -225,6 +229,9 @@ namespace hpl {
 		// If first time and not silent. Start sound!
 		if(mbFirstTime && mpSoundHandler->GetSilent()==false)
 		{
+#if defined(HPL2_PS3)
+			cPS3SpikeNote oNote("play ", msName);
+#endif
 			mpSound->Play();
 			mbFirstTime = false;
 		}
@@ -512,6 +519,21 @@ namespace hpl {
 		mGlobalVolumeHandler.Update(afTimeStep);
 		mGlobalSpeedHandler.Update(afTimeStep);
 
+#if defined(HPL2_PS3)
+		mpResources->GetSoundManager()->PS3CollectSamples();
+		for(std::list<cPS3WaitingSound>::iterator wait = mlstPS3Waiting.begin(); wait != mlstPS3Waiting.end();)
+		{
+			wait->mfTime += afTimeStep;
+			const bool bReady = mpResources->GetSoundManager()->PS3SoundReadyToPlay(wait->msName, wait->mbStream);
+			// Too late to make sense: leave it out.
+			if(!bReady && wait->mfTime < 2.0f) { ++wait; continue; }
+			if(bReady)
+				Play(wait->msName, false, wait->mfVolume, cVector3f(0,0,1), 1.0f, 1000.0f,
+					wait->mType, true, false, 0, wait->mbStream);
+			wait = mlstPS3Waiting.erase(wait);
+		}
+#endif
+
 		///////////////////////////////////////////////
 		// Update entries
 		tSoundEntryListIt it = m_lstSoundEntries.begin();
@@ -519,8 +541,17 @@ namespace hpl {
 		{
 			cSoundEntry *pEntry = *it;
 
+#if defined(HPL2_PS3)
+			cPS3SpikeNote oNote("update ", pEntry->GetName());
+#endif
 			if(pEntry->Update(afTimeStep) == false)
 			{
+#if defined(HPL2_PS3)
+				static tString sName; // outlives both notes
+				sName = pEntry->GetName();
+				oNote.mpName = sName.c_str();
+				cPS3SpikeNote oDelete("delete ", sName);
+#endif
 				hplDelete( pEntry );
 				//m_lstSoundEntriesPool.push_back(pEntry);
 				it = m_lstSoundEntries.erase(it);
@@ -676,6 +707,23 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_PS3)
+	void cSoundHandler::PS3PlayGuiWhenReady(const tString& asName, bool abStream, float afVolume, eSoundEntryType aEntryType)
+	{
+		if(asName == "") return;
+		if(mpResources->GetSoundManager()->PS3SoundReadyToPlay(asName, abStream))
+		{
+			if(abStream)	PlayGuiStream(asName, false, afVolume, cVector3f(0,0,1), aEntryType);
+			else			PlayGui(asName, false, afVolume, cVector3f(0,0,1), aEntryType);
+			return;
+		}
+		cPS3WaitingSound sound = { asName, abStream, afVolume, aEntryType, 0 };
+		mlstPS3Waiting.push_back(sound);
+	}
+
+	//-----------------------------------------------------------------------
+#endif
+
 	cSoundEntry* cSoundHandler::PlayGuiStream(const tString& asFileName,bool abLoop,float afVolume,const cVector3f& avPos,eSoundEntryType aEntryType, bool *apNotEnoughChannels)
 	{
 		return Play(asFileName,abLoop,afVolume,avPos,1.0f,1000.0f,aEntryType,true,false,0,true,apNotEnoughChannels);
@@ -732,6 +780,13 @@ namespace hpl {
 
 	void cSoundHandler::StopAll(tFlag mTypes)
 	{
+#if defined(HPL2_PS3)
+		for(std::list<cPS3WaitingSound>::iterator wait = mlstPS3Waiting.begin(); wait != mlstPS3Waiting.end();)
+		{
+			if(wait->mType & mTypes) wait = mlstPS3Waiting.erase(wait);
+			else ++wait;
+		}
+#endif
 		tSoundEntryListIt it = m_lstSoundEntries.begin();
 		for(; it != m_lstSoundEntries.end(); ++it)
 		{
@@ -752,6 +807,9 @@ namespace hpl {
 		// when no live world may retain an entry and memory must be reclaimed
 		// before a constrained-platform save is deserialized.
 		STLDeleteAll(m_lstSoundEntries);
+#if defined(HPL2_PS3)
+		mlstPS3Waiting.clear();
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -918,6 +976,9 @@ namespace hpl {
 	bool cSoundHandler::CheckSoundIsBlocked(const cVector3f& avSoundPosition)
 	{
 		if(mpWorld==NULL || mpWorld->GetPhysicsWorld()==NULL) return false;
+#if defined(HPL2_PS3)
+		cPS3SpikeNote oNote("sound ray", "");
+#endif
 
 		iPhysicsWorld *pPhysicsWorld = mpWorld->GetPhysicsWorld();
 
@@ -973,6 +1034,9 @@ namespace hpl {
 		
 		/////////////////////////
 		//Create sound channel
+#if defined(HPL2_PS3)
+		cPS3SpikeNote oNote("channel ", asName);
+#endif
 		iSoundChannel* pSound = pData->CreateChannel(alPriority);
 		if(pSound == NULL)
 		{

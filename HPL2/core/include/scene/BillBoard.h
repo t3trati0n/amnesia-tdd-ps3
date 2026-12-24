@@ -77,6 +77,9 @@ namespace hpl {
 		bool UsesOcclusionQuery();
 		void AssignOcclusionQuery(iRenderer *apRenderer);
 		bool RetrieveOcculsionQuery(iRenderer *apRenderer);
+		/** How much of the halo source is inside the screen, 0-1. */
+		float GetHaloScreenPart(cFrustum *apFrustum);
+		const cVector3f& GetHaloSourceSize() const { return mvHaloSourceSize; }
 		
 		/////////////////////////////////
 		//Entity implementation

@@ -14,8 +14,14 @@ namespace hpl
 	 * Keep this contract independent of engine and VitaSDK headers. It is used
 	 * both by the renderer and by strict host tests for the native scene budget.
 	 */
+#if defined(HPL2_PS3)
+	/* PS3 scans out 1280x720; the GUI and the final composite run there. */
+	static const int kVitaForwardDisplayWidth = 1280;
+	static const int kVitaForwardDisplayHeight = 720;
+#else
 	static const int kVitaForwardDisplayWidth = 960;
 	static const int kVitaForwardDisplayHeight = 544;
+#endif
 	/* Scene uses 0, insanity maps 1-3, and the sepia LUT uses 4. */
 	static const int kVitaForwardPostMaximumTextureUnit = 4;
 	static const int kVitaForwardPostMaximumScenesPerFrame = 8;
@@ -72,15 +78,25 @@ namespace hpl
 		if(!aInputs.mbRequestedTargetIsDisplay || aInputs.mbReflectionView ||
 			aInputs.mbStandardPostChainActive || aInputs.mlTargetX != 0 ||
 			aInputs.mlTargetY != 0 ||
+#if defined(HPL2_PS3)
+			/* PS3: the display follows the XMB setting (720p or 1080p), so
+			   accept any display at least as large as the scene; the final
+			   composite scales the scene up to it. */
+			aInputs.mlTargetWidth < aPerformance.mlSceneWidth ||
+			aInputs.mlTargetHeight < aPerformance.mlSceneHeight ||
+#else
 			aInputs.mlTargetWidth != kVitaForwardDisplayWidth ||
 			aInputs.mlTargetHeight != kVitaForwardDisplayHeight ||
+#endif
 			aInputs.mlMaximumTextureUnits <=
 				kVitaForwardPostMaximumTextureUnit)
 			return false;
 		if(aPerformance.mlSceneWidth <= 0 ||
 			aPerformance.mlSceneHeight <= 0 ||
+#if !defined(HPL2_PS3)
 			aPerformance.mlSceneWidth > kVitaForwardDisplayWidth ||
 			aPerformance.mlSceneHeight > kVitaForwardDisplayHeight ||
+#endif
 			aPerformance.mlBloomWidth <= 0 ||
 			aPerformance.mlBloomHeight <= 0)
 			return false;

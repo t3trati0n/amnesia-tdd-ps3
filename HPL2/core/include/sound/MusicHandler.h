@@ -99,6 +99,16 @@ namespace hpl {
 		 * \return 
 		 */
 		bool Play(const tString& asFileName,float afVolume, float afFadeStepSize, bool abLoop, bool abResume);
+#if defined(HPL2_PS3)
+		/** Play, but the file is opened on the sound worker and the song starts
+		 * a few frames later, so the game does not wait for the disk. */
+		bool PlayWhenReady(const tString& asFileName,float afVolume, float afFadeStepSize, bool abLoop, bool abResume);
+		bool IsSongPending() const { return msPendingSong != ""; }
+#else
+		bool PlayWhenReady(const tString& asFileName,float afVolume, float afFadeStepSize, bool abLoop, bool abResume)
+			{ return Play(asFileName, afVolume, afFadeStepSize, abLoop, abResume); }
+		bool IsSongPending() const { return false; }
+#endif
 		
 		/**
 		 * Stop playing the current music.
@@ -140,6 +150,11 @@ namespace hpl {
 		cMusicEntry* mpMainSong;
 		cMusicLock* mpLock;
 		bool mbIsPaused;
+#if defined(HPL2_PS3)
+		tString msPendingSong;
+		float mfPendingVolume, mfPendingFadeStep;
+		bool mbPendingLoop, mbPendingResume;
+#endif
 
 		float mfVolumeMul;
 		float mfVolumeMulFadeGoal;

@@ -1,0 +1,7 @@
+// Textured immediate-mode draw with a cube map bound to unit 0.
+float4 main(float4 vColor : COLOR0,
+            float4 vTexCoord0 : TEXCOORD0,
+            uniform samplerCUBE uTexture : TEXUNIT0) : COLOR
+{
+	return texCUBE(uTexture, vTexCoord0.xyz) * vColor;
+}

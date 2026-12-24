@@ -34,7 +34,7 @@
 #include "impl/VitaStartupPolicy.h"
 #endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(HPL2_PS3)
 #include <FL/fl_ask.H>
 #include "binreloc.h"
 
@@ -83,7 +83,12 @@ namespace hpl {
 	bool cPlatform::FileExists(const tWString& asFileName)
 	{
 		struct stat statbuf;
+#if defined(HPL2_PS3)
+		// The PS3 file systems have no symbolic links.
+		return (stat(cString::To8Char(asFileName).c_str(), &statbuf) == 0);
+#else
 		return (lstat(cString::To8Char(asFileName).c_str(), &statbuf) == 0);
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -169,11 +174,19 @@ namespace hpl {
 
 	tWString cPlatform::GetFullFilePath(const tWString& asFilePath)
 	{
+#if defined(HPL2_PS3)
+		// No symbolic links and no working directory change on PS3: every
+		// engine path is already absolute (/dev_hdd0/..., /dev_usb000/...).
+		if(!FileExists(asFilePath) && !FolderExists(asFilePath))
+			return _W("");
+		return asFilePath;
+#else
 		char rpath[PATH_MAX] = {0};
 		if(realpath(cString::To8Char(asFilePath).c_str(), rpath) == NULL)
 			return _W("");
 		tWString ret = cString::To16Char(tString(rpath)); 
 		return ret;
+#endif
 	}
 	
 	//-----------------------------------------------------------------------
@@ -261,13 +274,15 @@ namespace hpl {
 		if ((dirhandle = opendir(cString::To8Char(asDir).c_str()))==NULL) return;
 		
 		while ((_entry = readdir(dirhandle)) != NULL) {
-			if (end==_W('/'))
-				swprintf(sSpec,256,_W("%ls%s"),asDir.c_str(),_entry->d_name);
-			else
-				swprintf(sSpec,256,_W("%ls/%s"),asDir.c_str(),_entry->d_name);
+			// Build the path in UTF-8: swprintf's %s goes through the C
+			// library's multibyte conversion, which PSL1GHT's newlib gets wrong.
+			(void)sSpec;
+			tString sSpec8 = cString::To8Char(asDir);
+			if (end!=_W('/')) sSpec8 += "/";
+			sSpec8 += _entry->d_name;
 			
 			// skip unreadable
-			if (stat(cString::To8Char(sSpec).c_str(),&statbuff) ==-1) continue;
+			if (stat(sSpec8.c_str(),&statbuff) ==-1) continue;
 			// skip directories
 			if (S_ISDIR(statbuff.st_mode)) continue;
 			
@@ -324,7 +339,27 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-	#if defined(HPL2_VITA)
+	#if defined(HPL2_PS3)
+		tString cPlatform::GetDataDir()
+		{
+			// The player's own Steam copy, copied to the console's HDD.
+			// Accept the folder itself or its contents in game/.
+			static const char* const kvRoots[] = {
+				"/dev_hdd0/data/Amnesia/game",
+				"/dev_hdd0/data/Amnesia/game/Amnesia The Dark Descent",
+			};
+			for(size_t i = 0; i < sizeof(kvRoots) / sizeof(kvRoots[0]); ++i)
+			{
+				struct stat resourcesInfo;
+				struct stat configInfo;
+				const tString sRoot = kvRoots[i];
+				if(stat((sRoot + "/resources.cfg").c_str(), &resourcesInfo) == 0 &&
+					stat((sRoot + "/config/main_init.cfg").c_str(), &configInfo) == 0)
+					return sRoot;
+			}
+			return "";
+		}
+	#elif defined(HPL2_VITA)
 		tString cPlatform::GetDataDir()
 		{
 			const cVitaRetailRootResolution resolution =
@@ -462,7 +497,9 @@ namespace hpl {
 
 	ePlatform cPlatform::GetPlatform()
 	{
-#if defined(__ANDROID__)
+#if defined(HPL2_PS3)
+		return ePlatform_PS3;
+#elif defined(__ANDROID__)
 		return ePlatform_Android;
 #elif defined(HPL2_VITA)
 		return ePlatform_Vita;
@@ -476,7 +513,9 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-#if defined(HPL2_VITA)
+#if defined(HPL2_PS3)
+	tString cPlatform::msName = "PlayStation 3";
+#elif defined(HPL2_VITA)
 	tString cPlatform::msName = "PlayStation Vita";
 #elif defined(__ANDROID__) && defined(__aarch64__)
 	tString cPlatform::msName = "Android ARM64";
@@ -518,7 +557,9 @@ namespace hpl {
 		switch (aPathType)
 		{
 			case eSystemPath_Personal: {
-#if defined(HPL2_VITA)
+#if defined(HPL2_PS3)
+				tWString sDir = _W("/dev_hdd0/data/");
+#elif defined(HPL2_VITA)
 				tWString sDir = _W("ux0:data/");
 #elif defined(__ANDROID__)
 				char* pPath = SDL_GetPrefPath("Frictional Games", "Amnesia");
@@ -558,6 +599,8 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
 		OSXLaunchURL(cString::To8Char(asURL));
+#elif defined(HPL2_PS3)
+		Log("Opening URLs is not supported on PS3: %ls\n", asURL.c_str());
 #elif defined(__ANDROID__) || defined(HPL2_VITA)
 		if(SDL_OpenURL(cString::To8Char(asURL).c_str()) != 0)
 			Error("Could not open URL %ls: %s\n", asURL.c_str(), SDL_GetError());
@@ -579,7 +622,7 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
         return OSXOpenFile(cString::To8Char(asPath));
-#elif defined(__ANDROID__) || defined(HPL2_VITA)
+#elif defined(__ANDROID__) || defined(HPL2_VITA) || defined(HPL2_PS3)
 		return false;
 #else
 		pid_t pID = fork();
@@ -602,7 +645,7 @@ namespace hpl {
         bool ret = true;
 #if defined(__APPLE__)
 		ret = OSXRunProgram(cString::To8Char(asPath), cString::To8Char(asParams));
-#elif defined(__ANDROID__) || defined(HPL2_VITA)
+#elif defined(__ANDROID__) || defined(HPL2_VITA) || defined(HPL2_PS3)
 		ret = false;
 #else
 		pid_t pID = fork();

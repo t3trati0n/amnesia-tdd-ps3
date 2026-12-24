@@ -33,11 +33,14 @@
 #include "resources/Resources.h"
 #include "resources/LowLevelResources.h"
 #include "resources/XmlDocument.h"
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "resources/VitaMaterialTexturePolicy.h"
 #endif
 
 #include "impl/tinyXML/tinyxml.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 
 
 
@@ -205,6 +208,17 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
+	// On the PS3 every step costs texture reads, and only the colour layer
+	// shows it: bumps and shine stay at 2x. anisoall.cfg 1 = all the same.
+	static float LayerAnisotropy(eMaterialTexture aType, float afX)
+	{
+#if defined(HPL2_PS3)
+		static const bool bAll = PS3ConfigNumber("anisoall.cfg", 0) != 0;
+		if(bAll == false && aType != eMaterialTexture_Diffuse && aType != eMaterialTexture_Alpha && afX > 2.0f) return 2.0f;
+#endif
+		return afX;
+	}
+
 	void cMaterialManager::SetTextureAnisotropy(float afX)
 	{
 		if(afX <1.0 || mpGraphics->GetLowLevel()->GetCaps(eGraphicCaps_AnisotropicFiltering)==0)
@@ -227,7 +241,7 @@ namespace hpl {
 			for(int i=0; i<eMaterialTexture_LastEnum; ++i)
 			{
 				iTexture *pTex = pMat->GetTexture((eMaterialTexture)i);
-				if(pTex)pTex->SetAnisotropyDegree(mfTextureAnisotropy);
+				if(pTex)pTex->SetAnisotropyDegree(LayerAnisotropy((eMaterialTexture)i, mfTextureAnisotropy));
 			}
 		}
 	}
@@ -374,7 +388,7 @@ namespace hpl {
 			cMaterialUsedTexture* pUsedTexture = pMatType->GetUsedTexture(i);
 			iTexture *pTex = NULL;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 			// The fixed forward renderer cannot sample these authored material
 			// semantics. Skip them before resolving a path or touching texture data.
 			if(!VitaMaterialTextureShouldLoad(pUsedTexture->mType)) continue;
@@ -407,7 +421,7 @@ namespace hpl {
 				sFile = cString::SetFilePath(sFile, cString::To8Char(cString::GetFilePathW(asPath)));
 			}
 			int lTextureSizeDownScaleLevel = mlTextureSizeDownScaleLevel;
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 			// The first-person hand fills a large part of a 960x544 frame. Keeping
 			// only its diffuse top mip costs 512 KiB, while exempting every texture
 			// (or its 1 MiB normal-map top mip) would exhaust the measured pool.
@@ -469,7 +483,7 @@ namespace hpl {
 			pTex->SetWrapSTR(wrap);
 			
 			pTex->SetFilter(mTextureFilter);
-			pTex->SetAnisotropyDegree(mfTextureAnisotropy);
+			pTex->SetAnisotropyDegree(LayerAnisotropy(pUsedTexture->mType, mfTextureAnisotropy));
 
 			pMat->SetTexture(pUsedTexture->mType, pTex);
 		}

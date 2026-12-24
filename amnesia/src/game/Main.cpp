@@ -44,6 +44,15 @@ cLuxBase* gpBase = NULL;
 
 //---------------------------------------
 
+#if defined(HPL2_PS3)
+#include <sys/process.h>
+// Without this the main thread gets lv2's default 64 KB stack. Newton's
+// broadphase alone puts ~115 KB on the stack, which overflowed and hung on a
+// real PS3 (RPCS3 gives the main thread a bigger stack, so it ran there).
+// 1 MB is the largest primary-thread stack lv2 allows.
+SYS_PROCESS_PARAM(1001, 0x100000);
+#endif
+
 int hplMain(const tString &asCommandline)
 {
 #if defined(HPL2_VITA)
@@ -81,12 +90,21 @@ int hplMain(const tString &asCommandline)
 	{
 		gpBase->Run();
 		gpBase->Exit();
+#if defined(HPL2_PS3)
+		// Settings and saves are written by now. Tearing the whole engine down
+		// on the console is slow and has ended in a restart instead of the
+		// XMB; leave directly (atexit: SPUs stopped, RSX idle, process exit).
+		Log("[ps3 quit] game exit; returning to the XMB\n");
+		exit(0);
+#endif
 	}
 	//Error occurred
 	else
 	{
 		if(gpBase->msErrorMessage==_W(""))
 			gpBase->msErrorMessage = _W("Error occured");
+		// No message boxes on some targets: make sure the reason is logged.
+		Error("Init failed: %s\n", cString::To8Char(gpBase->msErrorMessage).c_str());
 
 		cPlatform::CreateMessageBox(_W("Error!"),gpBase->msErrorMessage.c_str());
 		//No Exit, since it was not sure everything was created as it should.

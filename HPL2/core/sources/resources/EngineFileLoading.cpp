@@ -236,7 +236,7 @@ namespace hpl {
 			tString sSpotFalloffMap = apElement->GetAttributeString("SpotFalloffMap");
 			if(sSpotFalloffMap != "")
 			{
-			#if defined(HPL2_VITA)
+			#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 				pLightSpot->SetVitaSpotFalloffMapName(sSpotFalloffMap);
 			#else
 				iTexture *pFalloff = apResources->GetTextureManager()->Create1D(sSpotFalloffMap,true);
@@ -268,7 +268,7 @@ namespace hpl {
 			tString sFalloffMap = apElement->GetAttributeString("FalloffMap");
 			if(sFalloffMap != "")
 			{
-			#if defined(HPL2_VITA)
+			#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 				pLight->SetVitaFalloffMapName(sFalloffMap);
 			#else
 				iTexture *pFalloff = apResources->GetTextureManager()->Create1D(sFalloffMap,true);

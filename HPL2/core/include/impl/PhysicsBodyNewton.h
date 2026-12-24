@@ -92,7 +92,7 @@ namespace hpl {
 
 		void ClearForces();
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// Newton invokes transform callbacks on its workers. Propagate those
 		// transforms through HPL's scene graph only after Newton has joined them.
 		void FlushVitaDeferredTransform();
@@ -119,7 +119,7 @@ namespace hpl {
 
 		cPhysicsBodyNewtonCallback *mpCallback;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		bool mbVitaDeferredTransform;
 		bool mbVitaNewtonWorkPending;
 #endif

@@ -77,6 +77,10 @@ public:
 
 //----------------------------------------------
 
+#if defined(HPL2_PS3)
+void PS3SettlePhysics(cLuxMap* apMap);
+#endif
+
 class cLuxMapHandler : public iLuxUpdateable
 {
 friend class cMapHandlerSoundCallback;

@@ -40,7 +40,7 @@
 #include "math/Math.h"
 #include "resources/BinaryBuffer.h"
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 #include "physics/VitaNewtonIdleStepPolicy.h"
 #include "physics/VitaNewtonThreadPolicy.h"
 #include "physics/VitaPhysicsRayClipPolicy.h"
@@ -48,6 +48,11 @@
 
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 #include <psp2/kernel/threadmgr/thread.h>
+#endif
+
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#include <stdio.h>
 #endif
 
 namespace hpl {
@@ -58,9 +63,73 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+
+#if defined(HPL2_PS3)
+	// Real-PS3 bring-up: Newton never returned on hardware (fine in RPCS3).
+	// Put the PPU FPU in non-IEEE mode (denormals flush to zero, as SSE builds
+	// do) and run a tiny timed Newton scene once, with breadcrumbs.
+	static unsigned int PS3ReadFPSCR()
+	{
+		union { double d; unsigned long long u; } v;
+		__asm__ volatile("mffs %0" : "=f"(v.d));
+		return (unsigned int)v.u;
+	}
+	static void PS3NewtonSelfTest()
+	{
+		static bool bDone = false;
+		if(bDone) return;
+		bDone = true;
+		const unsigned int lBefore = PS3ReadFPSCR();
+		__asm__ volatile("mtfsb1 29");
+		Log("[ps3 physics] FPSCR 0x%08x -> 0x%08x (non-IEEE mode on)\n", lBefore, PS3ReadFPSCR());
+
+		PS3Mark("newton selftest: create world");
+		NewtonWorld* pWorld = NewtonCreate();
+		float vMin[3] = {-100,-100,-100}, vMax[3] = {100,100,100};
+		NewtonSetWorldSize(pWorld, vMin, vMax);
+		PS3Mark("newton selftest: create bodies");
+		NewtonCollision* pFloorShape = NewtonCreateBox(pWorld, 20, 1, 20, 0, NULL);
+		NewtonCollision* pBoxShape = NewtonCreateBox(pWorld, 1, 1, 1, 0, NULL);
+		float mtx[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-0.5f,0,1};
+		NewtonBody* pFloor = NewtonCreateBody(pWorld, pFloorShape);
+		NewtonBodySetMatrix(pFloor, mtx);
+		NewtonBody* pBox = NewtonCreateBody(pWorld, pBoxShape);
+		mtx[13] = 2.0f;
+		NewtonBodySetMatrix(pBox, mtx);
+		NewtonBodySetMassMatrix(pBox, 1.0f, 1.0f/6, 1.0f/6, 1.0f/6);
+		NewtonBodySetAutoSleep(pBox, 0);
+		float vVel[3] = {0.3f, -4.0f, 0.1f};
+		NewtonBodySetVelocity(pBox, vVel);
+		NewtonReleaseCollision(pWorld, pFloorShape);
+		NewtonReleaseCollision(pWorld, pBoxShape);
+
+		static char sMark[64];
+		const unsigned long long lStart = PS3ProfNow();
+		unsigned long long lWorst = 0;
+		for(int i = 0; i < 120; ++i)
+		{
+			snprintf(sMark, sizeof(sMark), "newton selftest: step %d", i + 1);
+			PS3Mark(sMark);
+			const unsigned long long t0 = PS3ProfNow();
+			NewtonUpdate(pWorld, 1.0f/60.0f);
+			const unsigned long long t = PS3ProfNow() - t0;
+			if(t > lWorst) lWorst = t;
+		}
+		NewtonBodyGetMatrix(pBox, mtx);
+		Log("[ps3 physics] selftest: 120 steps in %.2f ms (worst %.2f ms), box at y=%.3f\n",
+			(PS3ProfNow() - lStart) / 1000.0, lWorst / 1000.0, mtx[13]);
+		PS3Mark("newton selftest: destroy");
+		NewtonDestroy(pWorld);
+		PS3Mark("newton selftest: done");
+	}
+#endif
+
 	cPhysicsWorldNewton::cPhysicsWorldNewton()
 		: iPhysicsWorld()
 	{
+#if defined(HPL2_PS3)
+		PS3NewtonSelfTest();
+#endif
 		#if NEWTON_MAJOR_VERSION > 2 || (NEWTON_MAJOR_VERSION == 2 && NEWTON_MINOR_VERSION >= 31)
 		mpNewtonWorld = NewtonCreate();
 		#else
@@ -96,7 +165,7 @@ namespace hpl {
 
 		mvGravity = cVector3f(0,-9.81f,0);
 		mfMaxTimeStep = 1.0f/60.0f;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mlVitaTicksUntilIdleMaintenance = 0;
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mfVitaNewtonExternalForceScale = 1.0f;
@@ -155,7 +224,7 @@ namespace hpl {
 #endif
 		bool bRunNewton = true;
 		bool bHasAwakeDynamicBody = true;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		bHasAwakeDynamicBody = false;
 		for(tPhysicsBodyListIt bodyIt = mlstBodies.begin();
 			bodyIt != mlstBodies.end(); ++bodyIt)
@@ -186,7 +255,7 @@ namespace hpl {
 				cVitaNewton30HzCadence::ExternalForceScale(
 					stepDecision.mlForceSampleCount);
 #endif
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 			// Clear requests before the solve. Any request created from a callback
 			// during NewtonUpdate remains set for the following 60 Hz tick.
 			for(tPhysicsBodyListIt bodyIt = mlstBodies.begin();
@@ -205,15 +274,37 @@ namespace hpl {
 				mfMaxTimeStep;
 #endif
 			float fRemainingTime = fNewtonTimeStep;
+#if defined(HPL2_PS3)
+			static int lPS3Logged = 0;
+			if(lPS3Logged < 3)
+			{
+				++lPS3Logged;
+				Log("[ps3 physics] step %.4f s, max sub-step %.4f s, %d bodies\n",
+					fNewtonTimeStep, fMaximumStep, (int)mlstBodies.size());
+			}
+			static char sPS3Mark[96];
+			int lPS3Step = 0;
+#endif
 			while(fRemainingTime>fMaximumStep)
 			{
+#if defined(HPL2_PS3)
+				snprintf(sPS3Mark, sizeof(sPS3Mark), "newton sub-step %d (%.4f s left)", ++lPS3Step, fRemainingTime);
+				PS3Mark(sPS3Mark);
+#endif
 				NewtonUpdate(mpNewtonWorld, fMaximumStep);
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				++lNewtonSteps;
 #endif
 				fRemainingTime -= fMaximumStep;
 			}
+#if defined(HPL2_PS3)
+			snprintf(sPS3Mark, sizeof(sPS3Mark), "newton last step %d (%.4f s)", ++lPS3Step, fRemainingTime);
+			PS3Mark(sPS3Mark);
+#endif
 			NewtonUpdate(mpNewtonWorld, fRemainingTime);
+#if defined(HPL2_PS3)
+			PS3Mark("newton done");
+#endif
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 			++lNewtonSteps;
 #endif
@@ -233,7 +324,7 @@ namespace hpl {
 			for(;it != mlstBodies.end(); ++it)
 			{
 				cPhysicsBodyNewton* pBody = static_cast<cPhysicsBodyNewton*>(*it);
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 				pBody->FlushVitaDeferredTransform();
 				if(pBody->IsActive() && pBody->GetMass()>0 && pBody->GetEnabled() &&
 					pBody->IsInUpdateList()==false)
@@ -269,7 +360,7 @@ namespace hpl {
 		return bRunNewton;
 	}
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 	//-----------------------------------------------------------------------
 
 	void cPhysicsWorldNewton::SetVitaNewton30HzDiagnosticsEnabled(bool abEnabled)
@@ -703,7 +794,7 @@ namespace hpl {
 		
 		// Return the accepted fraction only for callbacks which prove that they
 		// retain the nearest hit. Newton then excludes farther filter callbacks.
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		return ResolveVitaPhysicsRayFilterResult(bRet,
 			gpRayCallback->AllowsClosestHitRayClipping(), afIntersetParam);
 		#else

@@ -83,7 +83,7 @@ namespace hpl {
 		cCharacterBodyRay();
 
 		void Clear();
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		bool BeforeIntersect(iPhysicsBody *pBody);
 		bool AllowsClosestHitRayClipping() const {return true;}
 		#endif

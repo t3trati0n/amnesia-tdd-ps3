@@ -18,6 +18,9 @@
  */
 
 #include "sound/SoundEntityData.h"
+#if defined(HPL2_PS3)
+#include "impl/PS3SmallFiles.h"
+#endif
 
 #include "system/LowLevelSystem.h"
 #include "resources/Resources.h"
@@ -25,7 +28,7 @@
 #include "system/Platform.h"
 #include "math/Math.h"
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 #include "sound/VitaSoundStreamingPolicy.h"
 #endif
 
@@ -73,7 +76,7 @@ namespace hpl {
 		for(int i=0; i<3; i++)
 		{
 			mlPrevious[i] = -1;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 			mlVitaCompressedGroupBytes[i] = 0;
 			mbVitaCompressedGroupMeasured[i] = false;
 #endif
@@ -140,7 +143,7 @@ namespace hpl {
 		if((int)mvSoundNameVecs[aType].size() <= alIdx) return;
 
 		mvSoundNameVecs[aType][alIdx] = asName;			
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbVitaCompressedGroupMeasured[aType] = false;
 #endif
 	}
@@ -148,7 +151,7 @@ namespace hpl {
 	void cSoundEntityData::AddSoundName(const tString& asName, eSoundEntityType aType)
 	{
 		mvSoundNameVecs[aType].push_back(asName);			
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		mbVitaCompressedGroupMeasured[aType] = false;
 #endif
 	}
@@ -168,12 +171,29 @@ namespace hpl {
 				mfInterval == 0.0f;
 			if(ShouldStreamSound(aType, sName, bLoop)) continue;
 
+#if defined(HPL2_PS3)
+			if(mpResources->GetSoundManager()->GetPS3PreloadInBackground())
+			{
+				mpResources->GetSoundManager()->PS3SoundReadyToPlay(sName, false);
+				continue;
+			}
+#endif
 			//No need to remove pointer as this is done when creating a channel!
 			mpResources->GetSoundManager()->CreateSoundData(sName, false);
 		}
 	}
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
+	// Asked every time a sound plays.
+	static unsigned long SoundFileSize(const tWString& asPath)
+	{
+#if defined(HPL2_PS3)
+		return PS3SmallFileSize(cString::To8Char(asPath));
+#else
+		return cPlatform::GetFileSize(asPath);
+#endif
+	}
+
 	unsigned long cSoundEntityData::GetVitaCompressedGroupBytes(
 		eSoundEntityType aType)
 	{
@@ -190,7 +210,7 @@ namespace hpl {
 				sName, sPath, &sResolvedName) ||
 				cString::ToLowerCase(cString::GetFileExt(sResolvedName)) != "ogg")
 				continue;
-			const unsigned long lBytes = cPlatform::GetFileSize(sPath);
+			const unsigned long lBytes = SoundFileSize(sPath);
 			if(ULONG_MAX - lTotal < lBytes)
 			{
 				lTotal = ULONG_MAX;
@@ -210,7 +230,7 @@ namespace hpl {
 	{
 		if(mbStream) return true;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		tWString sPath;
 		tString sResolvedName;
 		const bool bResolved =
@@ -219,7 +239,12 @@ namespace hpl {
 		const bool bOggFile = bResolved &&
 			cString::ToLowerCase(cString::GetFileExt(sResolvedName)) == "ogg";
 		const unsigned long lCompressedBytes = bOggFile
-			? cPlatform::GetFileSize(sPath) : 0;
+			? SoundFileSize(sPath) : 0;
+#if defined(HPL2_PS3)
+		// The prisoner loops are up to a minute long: 5 MB each when unpacked.
+		// In a fragmented heap that fails and the prisoner stays silent.
+		if(abLoop && lCompressedBytes >= 256 * 1024) return true;
+#endif
 		unsigned long lCompressedGroupBytes = lCompressedBytes;
 		if(bOggFile && !abLoop &&
 			lCompressedBytes < kVitaSoundStreamCompressedByteThreshold &&
@@ -241,6 +266,13 @@ namespace hpl {
 #endif
 	}
 
+#if defined(HPL2_PS3)
+	bool cSoundEntityData::PS3SoundReadyToPlay(const tString& asSoundName, bool abStream)
+	{
+		return mpResources->GetSoundManager()->PS3SoundReadyToPlay(asSoundName, abStream);
+	}
+
+#endif
 	void cSoundEntityData::PreloadSounds()
 	{
 		if(mbStream) return;

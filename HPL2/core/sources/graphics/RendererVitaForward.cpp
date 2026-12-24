@@ -20,6 +20,7 @@
 #include "graphics/MaterialType.h"
 #include "graphics/MaterialType_BasicSolid.h"
 #include "graphics/MaterialType_BasicTranslucent.h"
+#include "graphics/MaterialType_Water.h"
 #include "graphics/PostEffect_ImageTrail.h"
 #include "graphics/RenderList.h"
 #include "graphics/Renderable.h"
@@ -32,6 +33,8 @@
 #if defined(HPL2_VITA)
 #include "impl/LowLevelGraphicsVitaGxm.h"
 #include "impl/TextureVitaGxm.h"
+#include "impl/VitaGxmForwardShaderSources.h"
+#elif defined(HPL2_FORWARD_RENDERER)
 #include "impl/VitaGxmForwardShaderSources.h"
 #endif
 
@@ -51,7 +54,16 @@
 #include "system/MemoryManager.h"
 #include "system/String.h"
 
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#define PS3_RPROF(name) cPS3ProfScope ps3RProf_##__LINE__(name)
+#include "../../../../ps3/runtime/ps3_spu_lightsel.h"
+#include <malloc.h>
+#else
+#define PS3_RPROF(name)
+#endif
 #include <algorithm>
+#include <set>
 #include <cmath>
 
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
@@ -132,7 +144,7 @@ namespace hpl {
 		float LightRadialAttenuation(iLight *apLight, float afRadiusRatio)
 		{
 			const float fSquaredRadiusRatio = afRadiusRatio * afRadiusRatio;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 			return VitaForwardEvaluateFalloff(apLight->GetVitaFalloffMode(),
 				fSquaredRadiusRatio);
 #else
@@ -271,7 +283,78 @@ namespace hpl {
 			return false;
 		}
 
+#if defined(HPL2_PS3)
+		// Name lookups ran three string compares per light candidate per object
+		// (hundreds of objects a frame on the PPU). Memoise per light for the
+		// frame; BuildFrameLightLists bumps the frame so a recycled pointer
+		// never keeps another light's priority.
+		unsigned int glPs3PriorityFrame = 1;
+		struct cPs3PriorityMemo { iLight *mpLight; unsigned int mlFrame; int mlValue; };
+		cPs3PriorityMemo gvPs3PriorityMemo[256];
+		int GameplayLightPriorityUncached(iLight *apLight);
+
+		// SPU light selection (ps3/spu/lightsel_spu.c): point-light candidates
+		// and scores for every solid object, computed while the PPU renders
+		// the shadow map. Spot lights keep their PPU frustum tests.
+		ls_light_t *gpLsLights = NULL;
+		ls_object_t *gpLsObjects = NULL;
+		ls_result_t *gpLsResults = NULL;
+		size_t glLsCapacity = 0;
+		std::vector<iRenderable*> gvLsObjectPtrs;
+		std::vector<cVitaForwardLightBroadPhaseEntry> gvLsLightEntries;
+		std::vector<cVitaForwardLightBroadPhaseEntry> gvLsSpotEntries;
+		bool gbLsPending = false;
+		bool gbLsValid = false;
+		size_t glLsCursor = 0;
+		// Object pointer -> result index (open addressing, rebuilt each frame).
+		std::vector<iRenderable*> gvLsHashKeys;
+		std::vector<unsigned int> gvLsHashValues;
+		size_t glLsHashMask = 0;
+		inline size_t Ps3LsHash(iRenderable *apObject)
+		{
+			size_t h = reinterpret_cast<size_t>(apObject) >> 4;
+			return (h ^ (h >> 11)) * 2654435761u;
+		}
+
+		const ls_result_t* Ps3LsFind(iRenderable *apObject)
+		{
+			if(gbLsPending)
+			{
+				cPS3ProfScope oProf("      solids: spu light wait");
+				gbLsValid = ps3_lightsel_wait() != 0;
+				gbLsPending = false;
+			}
+			if(!gbLsValid || gvLsHashKeys.empty()) return NULL;
+			for(size_t h = Ps3LsHash(apObject) & glLsHashMask; ;
+				h = (h + 1) & glLsHashMask)
+			{
+				iRenderable *pKey = gvLsHashKeys[h];
+				if(pKey == apObject) return &gpLsResults[gvLsHashValues[h]];
+				if(pKey == NULL) return NULL;
+			}
+		}
+
+		struct cPs3StableOrderLess
+		{
+			template<class T> bool operator()(const T& a, const T& b) const
+			{ return a.mlStableOrder < b.mlStableOrder; }
+		};
 		int GameplayLightPriority(iLight *apLight)
+		{
+			if(apLight == NULL) return 0;
+			const size_t lSlot = (reinterpret_cast<size_t>(apLight) >> 4) & 255;
+			cPs3PriorityMemo& memo = gvPs3PriorityMemo[lSlot];
+			if(memo.mpLight == apLight && memo.mlFrame == glPs3PriorityFrame)
+				return memo.mlValue;
+			memo.mpLight = apLight;
+			memo.mlFrame = glPs3PriorityFrame;
+			memo.mlValue = GameplayLightPriorityUncached(apLight);
+			return memo.mlValue;
+		}
+		int GameplayLightPriorityUncached(iLight *apLight)
+#else
+		int GameplayLightPriority(iLight *apLight)
+#endif
 		{
 			if(apLight == NULL) return 0;
 			const tString& sName = apLight->GetName();
@@ -311,7 +394,7 @@ namespace hpl {
 			const cMatrixf& worldMatrix = apLight->GetWorldMatrix();
 			for(unsigned int i = 0; i < 16; ++i)
 				state.mvWorldMatrix[i] = worldMatrix.v[i];
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 			state.mlFalloffMode = static_cast<int>(apLight->GetVitaFalloffMode());
 #endif
 			if(apLight->GetLightType() == eLightType_Spot)
@@ -490,6 +573,16 @@ namespace hpl {
 		  mfImageTrailAmount(0.0f), mfImageTrailPendingFrameTime(0.0f),
 		  mbImageTrailHistoryNeedsClear(true),
 		  mpImageTrailWorld(NULL),
+#if defined(HPL2_PS3)
+		  mvPs3Shadows(), mpPs3ShadowColor(NULL), mpPs3ShadowWorld(NULL),
+		  mlPs3HaloSet(0),
+		  mpPs3ShadowProgram(NULL), mpPs3ShadowVertexShader(NULL),
+		  mpPs3ShadowFragmentShader(NULL), mlPs3ShadowState(0), mlPs3ShadowDraws(0),
+		  mpPs3AaTexture(NULL), mlPs3AaFrame(-10), mbPs3AaGamma(false),
+		  mpPs3DepthTexture(NULL), mlPs3DepthFrame(-1),
+		  mpPs3AoColor(NULL), mpPs3AoFrameBuffer(NULL), mbPs3AoTried(false),
+		  mpPs3BehindWater(NULL), mlPs3BehindWaterFrame(-1),
+#endif
 		  mpSceneColorTexture(NULL),
 		  mpSceneFrameBuffer(NULL), mpSceneDepthBuffer(NULL),
 		  mpScenePostQuad(NULL), mbScenePostResourcesReady(false),
@@ -566,6 +659,17 @@ namespace hpl {
 		  mlLastVisibleLightCount(0),
 		  mPerformanceSettings(VitaForwardPerformanceSettings())
 	{
+#if defined(HPL2_PS3)
+		for(int l = 0; l < 5; ++l)
+			for(int m = 0; m < 2; ++m)
+			{
+				mvPs3SolidProgram[l][m] = NULL;
+				mvPs3SolidVertexShader[l][m] = NULL;
+				mvPs3SolidFragmentShader[l][m] = NULL;
+			}
+		mbPs3GammaResolved = false;
+		mbPs3BloomReady = false;
+#endif
 		mpInsanityAmpMap[0] = NULL;
 		mpInsanityAmpMap[1] = NULL;
 		mpBloomTextures[0] = NULL;
@@ -870,8 +974,13 @@ namespace hpl {
 		cBoundingVolume *pBounds = apObject->GetBoundingVolume();
 		const unsigned int lLifetimeId = apObject->GetVitaRendererLifetimeId();
 		const int lRenderFrame = GetRenderFrameCount();
+#if defined(HPL2_PS3)
+		const int lViewportHeight = mbScenePostFrameActive
+			? kVitaForwardSceneHeight : mvRenderTargetSize.y; // whatever the size is now
+#else
 		const int lViewportHeight = mbScenePostFrameActive
 			? mPerformanceSettings.mlSceneHeight : mvRenderTargetSize.y;
+#endif
 		if(pBounds == NULL || lLifetimeId == 0 || lRenderFrame < 0 ||
 			lViewportHeight <= 0)
 			return decision;
@@ -953,6 +1062,26 @@ namespace hpl {
 			mpForwardFastLightMathVertexShader,
 			mpForwardFastLightMathFragmentShader);
 #endif
+#if defined(HPL2_PS3)
+		for(int l = 0; l < 5; ++l)
+			for(int m = 0; m < 2; ++m)
+				DestroyInlineProgram(mvPs3SolidProgram[l][m],
+					mvPs3SolidVertexShader[l][m], mvPs3SolidFragmentShader[l][m]);
+		for(int i = 0; i < 5 * 3 * 5 * 5; ++i)
+		{
+			cPs3FastSolid& fast = (&mvPs3FastSolid[0][0][0][0])[i];
+			DestroyInlineProgram(fast.mpProgram, fast.mpVertexShader,
+				fast.mpFragmentShader);
+			fast = cPs3FastSolid();
+		}
+		for(int i = 0; i < ePs3FastEffect_Count * kPs3FastEffectVariants; ++i)
+		{
+			cPs3FastEffect& fast = (&mvPs3FastEffect[0][0])[i];
+			DestroyInlineProgram(fast.mpProgram, fast.mpVertexShader,
+				fast.mpFragmentShader);
+			fast = cPs3FastEffect();
+		}
+#endif
 		DestroyInlineProgram(mpForwardSharedDiffuseAlphaProgram,
 			mpForwardSharedDiffuseAlphaVertexShader,
 			mpForwardSharedDiffuseAlphaFragmentShader);
@@ -1007,9 +1136,44 @@ namespace hpl {
 		if(mpForwardProgram)
 		{
 			mpForwardProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpForwardProgram->SetSamplerToUnit("uNormalMap", 1);
+			mpForwardProgram->SetSamplerToUnit("uSpecularMap", 2);
 			mpForwardProgram->SetSamplerToUnit("uAuxMap", 3);
 			ResolveForwardProgramVariables(mpForwardProgram, mForwardVars);
 		}
+#if defined(HPL2_PS3)
+		for(int l = 0; l < kPs3SolidVariantLights; ++l)
+			for(int m = 0; m < 2; ++m)
+			{
+				mvPs3SolidProgram[l][m] = NULL;
+				mvPs3SolidVertexShader[l][m] = NULL;
+				mvPs3SolidFragmentShader[l][m] = NULL;
+				const char *pSource = NULL;
+				size_t lSize = 0;
+				if(!VitaGxmGetPs3SolidVariantSource(l, m != 0, &pSource, &lSize))
+					continue;
+				iGpuProgram *pVariant = CreateInlineProgram("VitaForwardSolid",
+					&mvPs3SolidVertexShader[l][m],
+					&mvPs3SolidFragmentShader[l][m], pSource);
+				if(pVariant == NULL) continue;
+				pVariant->SetSamplerToUnit("uDiffuseMap", 0);
+				pVariant->SetSamplerToUnit("uNormalMap", 1);
+				pVariant->SetSamplerToUnit("uSpecularMap", 2);
+				pVariant->SetSamplerToUnit("uAuxMap", 3);
+				ResolveForwardProgramVariables(pVariant, mvPs3SolidVars[l][m]);
+				mvPs3SolidProgram[l][m] = pVariant;
+			}
+		int lPs3FastCount = 0;
+		for(int i = 0; i < 5 * 3 * 5 * 5; ++i)
+			if((i % 5 != 3 || (i / 25) % 3 == 0) &&
+				GetPs3FastSolid(i / 75, (i / 25) % 3, (i / 5) % 5, i % 5))
+				++lPs3FastCount;
+		int lPs3EffectCount = 0;
+		for(int i = 0; i < ePs3FastEffect_Count * kPs3FastEffectVariants; ++i)
+			if(GetPs3FastEffect(i / kPs3FastEffectVariants, i % kPs3FastEffectVariants)) ++lPs3EffectCount;
+		Log(" Vita forward: %d short solid programs and %d effect "
+			"programs ready\n", lPs3FastCount, lPs3EffectCount);
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mpForwardFastLightMathProgram = CreateInlineProgram(
 			"VitaForwardSolidFastLightMath",
@@ -1048,6 +1212,8 @@ namespace hpl {
 		if(mpLitDecalProgram)
 		{
 			mpLitDecalProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpLitDecalProgram->SetSamplerToUnit("uNormalMap", 1);
+			mpLitDecalProgram->SetSamplerToUnit("uSpecularMap", 2);
 			mpLitDecalProgram->SetSamplerToUnit("uAuxMap", 3);
 			ResolveForwardProgramVariables(mpLitDecalProgram, mLitDecalVars);
 		}
@@ -1286,12 +1452,12 @@ namespace hpl {
 
 	iGpuProgram *cRendererVitaForward::CreateInlineProgram(
 		const tString& asName, iGpuShader **appVertexShader,
-		iGpuShader **appFragmentShader)
+		iGpuShader **appFragmentShader, const char *apFragmentSourceOverride)
 	{
 		*appVertexShader = NULL;
 		*appFragmentShader = NULL;
 
-#if !defined(HPL2_VITA)
+#if !defined(HPL2_VITA) && !defined(HPL2_FORWARD_RENDERER)
 		(void)asName;
 		return NULL;
 #else
@@ -1322,7 +1488,8 @@ namespace hpl {
 		iGpuShader *pFragmentShader = mpLowLevelGraphics->CreateGpuShader(
 			asName + "Fragment", eGpuShaderType_Fragment);
 		if(pFragmentShader == NULL ||
-			!pFragmentShader->CreateFromString(fragmentSource.mpSource, "main", true))
+			!pFragmentShader->CreateFromString(apFragmentSourceOverride
+				? apFragmentSourceOverride : fragmentSource.mpSource, "main", true))
 		{
 			Error("Could not compile inline fragment shader '%s'.\n", asName.c_str());
 			if(pFragmentShader) hplDelete(pFragmentShader);
@@ -1772,11 +1939,141 @@ namespace hpl {
 			return false;
 		}
 
+#if defined(HPL2_PS3)
+		CreatePs3SceneSets();
+#endif
 		return true;
 	}
 
+#if defined(HPL2_PS3)
+	void cRendererVitaForward::DestroyPs3SceneSet(cPs3SceneSet& aSet)
+	{
+		if(aSet.mpDepthTexture) mpGraphics->DestroyTexture(aSet.mpDepthTexture);
+		if(aSet.mpResolveFrameBuffer) mpGraphics->DestroyFrameBuffer(aSet.mpResolveFrameBuffer);
+		if(aSet.mpResolve) mpGraphics->DestroyTexture(aSet.mpResolve);
+		if(aSet.mpFrameBuffer) mpGraphics->DestroyFrameBuffer(aSet.mpFrameBuffer);
+		if(aSet.mpDepth) mpGraphics->DestoroyDepthStencilBuffer(aSet.mpDepth);
+		if(aSet.mpColor) mpGraphics->DestroyTexture(aSet.mpColor);
+	}
+
+	// Smallest first. Without room for a size, the others still work.
+	void cRendererVitaForward::CreatePs3SceneSets()
+	{
+		cPs3SceneSet main = { mPerformanceSettings.mlSceneWidth, mPerformanceSettings.mlSceneHeight,
+			mpSceneColorTexture, mpSceneDepthBuffer, mpSceneFrameBuffer,
+			mpSceneEffectsResolveTexture, mpSceneEffectsResolveFrameBuffer, NULL };
+		mvPs3SceneSets.clear();
+		mlPs3SceneSet = 0;
+		static const int vSizes[][2] = { { 848, 480 }, { 1024, 576 }, { 1152, 648 }, { 1280, 720 } };
+		// The largest one owns the memory that the other added sizes use too.
+		const cPs3SceneSet* pOwner = NULL;
+		cPs3SceneSet owner;
+		for(int i = 3; i >= 0; --i)
+		{
+			if(vSizes[i][0] == main.mlWidth)
+			{
+				mvPs3SceneSets.insert(mvPs3SceneSets.begin(), main);
+				continue;
+			}
+			if(PS3DynamicScene() == false) continue;
+			cPs3SceneSet set = { vSizes[i][0], vSizes[i][1], NULL, NULL, NULL, NULL, NULL };
+			const cVector3l vSize(set.mlWidth, set.mlHeight, 1);
+			const tString sName = "Ps3Scene" + cString::ToString(set.mlHeight);
+			set.mpColor = mpGraphics->CreateTexture(sName, eTextureType_2D, eTextureUsage_RenderTarget);
+			set.mpResolve = mpGraphics->CreateTexture(sName + "Resolve", eTextureType_2D, eTextureUsage_RenderTarget);
+			bool bOk = set.mpColor && set.mpResolve &&
+				(pOwner ? PS3ShareTexture(set.mpColor, owner.mpColor, vSize.x, vSize.y) &&
+					PS3ShareTexture(set.mpResolve, owner.mpResolve, vSize.x, vSize.y) :
+				set.mpColor->CreateFromRawData(vSize, ePixelFormat_RGBA, NULL) &&
+					set.mpResolve->CreateFromRawData(vSize, ePixelFormat_RGBA, NULL));
+			if(bOk)
+			{
+				set.mpColor->SetFilter(eTextureFilter_Bilinear);
+				set.mpColor->SetWrapSTR(eTextureWrap_ClampToEdge);
+				set.mpResolve->SetFilter(eTextureFilter_Bilinear);
+				set.mpResolve->SetWrapSTR(eTextureWrap_ClampToEdge);
+				gpPS3DepthOwner = pOwner ? owner.mpDepth : NULL;
+				set.mpDepth = mpGraphics->CreateDepthStencilBuffer(cVector2l(set.mlWidth, set.mlHeight), 16, 0, false);
+				gpPS3DepthOwner = NULL;
+				set.mpFrameBuffer = mpGraphics->CreateFrameBuffer(sName + "Buffer");
+				set.mpResolveFrameBuffer = mpGraphics->CreateFrameBuffer(sName + "ResolveBuffer");
+				bOk = set.mpDepth && set.mpFrameBuffer && set.mpResolveFrameBuffer;
+			}
+			if(bOk)
+			{
+				set.mpFrameBuffer->SetTexture2D(0, set.mpColor);
+				set.mpFrameBuffer->SetDepthStencilBuffer(set.mpDepth);
+				set.mpResolveFrameBuffer->SetTexture2D(0, set.mpResolve);
+				bOk = set.mpFrameBuffer->CompileAndValidate() && set.mpResolveFrameBuffer->CompileAndValidate();
+			}
+			if(bOk)
+			{
+				if(pOwner == NULL) { owner = set; pOwner = &owner; }
+				mvPs3SceneSets.insert(mvPs3SceneSets.begin(), set);
+			}
+			else
+			{
+				Warning("PS3: no scene targets of %dx%d\n", set.mlWidth, set.mlHeight);
+				DestroyPs3SceneSet(set);
+			}
+		}
+		for(size_t i = 0; i < mvPs3SceneSets.size(); ++i)
+			if(mvPs3SceneSets[i].mlWidth == main.mlWidth) mlPs3SceneSet = (int)i;
+		Log("[ps3] %d scene sizes, starting at %dx%d\n", (int)mvPs3SceneSets.size(), main.mlWidth, main.mlHeight);
+	}
+
+	void cRendererVitaForward::SelectPs3SceneSet(int alSet)
+	{
+		const cPs3SceneSet& set = mvPs3SceneSets[alSet];
+		mlPs3SceneSet = alSet;
+		mPerformanceSettings.mlSceneWidth = set.mlWidth;
+		mPerformanceSettings.mlSceneHeight = set.mlHeight;
+		mpSceneColorTexture = set.mpColor;
+		mpSceneDepthBuffer = set.mpDepth;
+		mpSceneFrameBuffer = set.mpFrameBuffer;
+		mpSceneEffectsResolveTexture = set.mpResolve;
+		mpSceneEffectsResolveFrameBuffer = set.mpResolveFrameBuffer;
+	}
+
+	void cRendererVitaForward::UpdatePs3SceneSize()
+	{
+		if(mvPs3SceneSets.size() < 2) return;
+		// The measured frames are a few frames old, so let a new size settle.
+		static int lSettle = 0, lRoom = 0, lOver = 0;
+		const float fMs = PS3LastGpuFrameMs();
+		PS3ProfSceneLines(mPerformanceSettings.mlSceneHeight);
+		if(lSettle > 0) { --lSettle; return; }
+		if(fMs <= 0) return;
+
+		// The display shows a frame for two refreshes with the 30 fps limit.
+		const float fBudget = PS3FrameLocked() ? 33.3f : 16.7f;
+		const cPs3SceneSet& now = mvPs3SceneSets[mlPs3SceneSet];
+		int lNew = mlPs3SceneSet;
+		lOver = fMs > fBudget * 0.86f ? lOver + 1 : 0;
+		if(mlPs3SceneSet > 0 && (lOver >= 2 || fMs > fBudget * 0.95f))
+			lNew = mlPs3SceneSet - 1;
+		else if(mlPs3SceneSet + 1 < (int)mvPs3SceneSets.size())
+		{
+			const cPs3SceneSet& next = mvPs3SceneSets[mlPs3SceneSet + 1];
+			const float fNext = fMs * (float)(next.mlWidth * next.mlHeight) / (float)(now.mlWidth * now.mlHeight);
+			lRoom = fNext < fBudget * 0.76f ? lRoom + 1 : 0;
+			if(lRoom >= 45) lNew = mlPs3SceneSet + 1;
+		}
+		if(lNew == mlPs3SceneSet) return;
+		SelectPs3SceneSet(lNew);
+		lSettle = 6; lRoom = 0; lOver = 0;
+	}
+#endif
+
 	void cRendererVitaForward::DestroyScenePostResources()
 	{
+#if defined(HPL2_PS3)
+		// The set in use is destroyed below.
+		for(size_t i = 0; i < mvPs3SceneSets.size(); ++i)
+			if(mvPs3SceneSets[i].mpColor != mpSceneColorTexture) DestroyPs3SceneSet(mvPs3SceneSets[i]);
+			else if(mvPs3SceneSets[i].mpDepthTexture) mpGraphics->DestroyTexture(mvPs3SceneSets[i].mpDepthTexture);
+		mvPs3SceneSets.clear();
+#endif
 		mbScenePostFrameActive = false;
 		mbScenePostResourcesReady = false;
 		InvalidateImageTrailHistory();
@@ -1806,6 +2103,13 @@ namespace hpl {
 			mpGraphics->DestoroyDepthStencilBuffer(mpSceneDepthBuffer);
 		if(mpSceneColorTexture)
 			mpGraphics->DestroyTexture(mpSceneColorTexture);
+#if defined(HPL2_PS3)
+		DestroyPs3Shadows();
+		if(mpPs3AoFrameBuffer) mpGraphics->DestroyFrameBuffer(mpPs3AoFrameBuffer);
+		if(mpPs3AoColor) mpGraphics->DestroyTexture(mpPs3AoColor);
+		if(mpPs3BehindWater) mpGraphics->DestroyTexture(mpPs3BehindWater);
+		mpPs3BehindWater = NULL;
+#endif
 		mpSceneFrameBuffer = NULL;
 		mpSceneDepthBuffer = NULL;
 		mpSceneColorTexture = NULL;
@@ -1835,6 +2139,10 @@ namespace hpl {
 			mpCurrentSettings == NULL)
 			return false;
 
+#if defined(HPL2_PS3)
+		if(mpCurrentRenderTarget->mpFrameBuffer == NULL && mpCurrentSettings->mbIsReflection == false)
+			UpdatePs3SceneSize();
+#endif
 		cVitaForwardPostInputs inputs;
 		inputs.mlTargetX = mpCurrentRenderTarget->mvPos.x;
 		inputs.mlTargetY = mpCurrentRenderTarget->mvPos.y;
@@ -1848,7 +2156,22 @@ namespace hpl {
 		inputs.mbStandardPostChainActive = mbSendFrameBufferToPostEffects;
 		cVitaForwardPostPlan plan;
 		if(!VitaForwardBuildPostPlan(inputs, mPerformanceSettings, plan))
+		{
+#if defined(HPL2_PS3)
+			static int lPlanFailLogs = 0;
+			if(lPlanFailLogs < 3)
+			{
+				++lPlanFailLogs;
+				Log(" [ps3] scene post plan refused: target %d,%d %dx%d display=%d "
+					"reflection=%d postchain=%d texunits=%d\n",
+					inputs.mlTargetX, inputs.mlTargetY, inputs.mlTargetWidth,
+					inputs.mlTargetHeight, (int)inputs.mbRequestedTargetIsDisplay,
+					(int)inputs.mbReflectionView, (int)inputs.mbStandardPostChainActive,
+					inputs.mlMaximumTextureUnits);
+			}
+#endif
 			return false;
+		}
 
 		if(!SetScenePostFrameBuffer(mpSceneFrameBuffer, false))
 		{
@@ -1862,6 +2185,160 @@ namespace hpl {
 			eClearFrameBufferFlag_Depth, false);
 		return true;
 	}
+
+#if defined(HPL2_PS3)
+	cVector3f cRendererVitaForward::GetPs3DepthScale(float& afBias) const
+	{
+		// 1 / distance = (2 * depth - 1 + m22) / m23, depth from its bytes.
+		const cMatrixf& mtxProjection = mpCurrentFrustum->GetProjectionMatrix();
+		const float fDepth = 2.0f / mtxProjection.m[2][3] * 255.0f / 16777215.0f;
+		afBias = (mtxProjection.m[2][2] - 1.0f) / mtxProjection.m[2][3];
+		return cVector3f(fDepth * 65536.0f, fDepth * 256.0f, fDepth);
+	}
+
+	static bool PS3AaCreateFor(cGraphics *apGraphics, iTexture *&apTexture,
+		const cVitaForwardPerformanceSettings& aSettings)
+	{
+		static bool bTried = false;
+		if(bTried) return PS3AaRunning();
+		bTried = true;
+		if(PS3DynamicScene()) return false;
+		apTexture = apGraphics->CreateTexture("Ps3Aa", eTextureType_2D, eTextureUsage_RenderTarget);
+		if(apTexture == NULL || !apTexture->CreateFromRawData(
+			cVector3l(aSettings.mlSceneWidth, aSettings.mlSceneHeight, 1), ePixelFormat_RGBA, NULL)) return false;
+		apTexture->SetFilter(eTextureFilter_Bilinear);
+		apTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+		return PS3AaCreate(apTexture);
+	}
+
+	void cRendererVitaForward::DrawPs3Occlusion()
+	{
+		static const int lStrength = PS3ConfigNumber("ssao.cfg", 0);	// percent, costs about 6 ms
+		const bool bSpu = PS3AaShadeWanted();	// the SPUs do it, this only copies the depth
+		if((bSpu == false && (lStrength <= 0 || PS3AaRunning())) || (bSpu && mpCurrentSettings->mbIsReflection) || mbScenePostFrameActive == false ||
+			Ps3FastEffectsEnabled() == false || mvPs3SceneSets.empty() ||
+			mpCurrentSettings->mbIsReflection) return;
+		cPs3SceneSet& set = mvPs3SceneSets[mlPs3SceneSet];
+		if(mbPs3AoTried == false)
+		{
+			mbPs3AoTried = true;
+			const cVector3l vSize(640, 360, 1);	// half of the biggest scene
+			mpPs3AoColor = mpGraphics->CreateTexture("Ps3Ao", eTextureType_2D, eTextureUsage_RenderTarget);
+			mpPs3AoFrameBuffer = mpGraphics->CreateFrameBuffer("Ps3Ao");
+			bool bOk = mpPs3AoColor && mpPs3AoFrameBuffer &&
+				mpPs3AoColor->CreateFromRawData(vSize, ePixelFormat_RGBA, NULL);
+			if(bOk)
+			{
+				mpPs3AoColor->SetFilter(eTextureFilter_Bilinear);
+				mpPs3AoColor->SetWrapSTR(eTextureWrap_ClampToEdge);
+				mpPs3AoFrameBuffer->SetTexture2D(0, mpPs3AoColor);
+				bOk = mpPs3AoFrameBuffer->CompileAndValidate();
+			}
+			if(bOk == false)
+			{
+				Warning("PS3: no memory for ambient occlusion\n");
+				if(mpPs3AoFrameBuffer) mpGraphics->DestroyFrameBuffer(mpPs3AoFrameBuffer);
+				if(mpPs3AoColor) mpGraphics->DestroyTexture(mpPs3AoColor);
+				mpPs3AoFrameBuffer = NULL;
+				mpPs3AoColor = NULL;
+			}
+		}
+		if(mpPs3AoFrameBuffer == NULL) return;
+		if(set.mpDepthTexture == NULL)
+		{
+			set.mpDepthTexture = mpGraphics->CreateTexture("Ps3SceneDepth",
+				eTextureType_2D, eTextureUsage_RenderTarget);
+			if(set.mpDepthTexture == NULL || !PS3ShareDepth(set.mpDepthTexture, set.mpDepth, false))
+			{
+				mpGraphics->DestroyFrameBuffer(mpPs3AoFrameBuffer);
+				mpPs3AoFrameBuffer = NULL;
+				return;
+			}
+			set.mpDepthTexture->SetFilter(eTextureFilter_Nearest);
+			set.mpDepthTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+		}
+		if(bSpu)
+		{
+			cPs3FastEffect *pCopy = GetPs3FastEffect(ePs3FastEffect_Occlusion, 2);
+			if(pCopy == NULL || set.mlWidth != 1280 || set.mlHeight != 720 ||
+				!SetScenePostFrameBuffer(mpPs3AoFrameBuffer, false)) return;
+			SetupScenePostDraw(pCopy->mpProgram);
+			SetTexture(0, set.mpDepthTexture);
+			SetTextureRange(NULL, 1);
+			DrawCurrent();
+			SetTextureRange(NULL, 0);
+			SetScenePostFrameBuffer(mpSceneFrameBuffer, false);
+
+			const cMatrixf& mtxProj = mpCurrentFrustum->GetProjectionMatrix();
+			cPS3AaShade shade;
+			shade.mpDepth = mpPs3AoColor;
+			shade.mfDepthScale = GetPs3DepthScale(shade.mfDepthBias).z / 255.0f;
+			shade.mfFocal = 0.25f * 720.0f * mtxProj.m[1][1];
+			shade.mfRadius = 0.5f * shade.mfFocal;
+			float fEnd = 25.0f;
+			if(mpCurrentWorld->GetFogActive())
+				fEnd = cMath::Clamp(mpCurrentWorld->GetFogEnd() * 0.7f, 2.0f, fEnd);
+			shade.mfFadeScale = -2.0f / fEnd;
+			shade.mfFadeBias = 2.0f;
+			// The sanity effect bends the picture, but not the depth.
+			shade.mfStrength = 1.0f - cMath::Min(
+				cMath::Max(mfInsanityWaveAlpha, mfInsanityZoomAlpha) * 3.0f, 1.0f);
+			PS3AaShade(shade);
+			SetVertexBuffer(NULL);
+			SetProgram(NULL);
+			SetCullActive(true);
+			SetDepthTest(true);
+			SetFrustumProjection(mpCurrentFrustum);
+			return;
+		}
+		cPs3FastEffect *pFind = GetPs3FastEffect(ePs3FastEffect_Occlusion, 0);
+		cPs3FastEffect *pApply = GetPs3FastEffect(ePs3FastEffect_Occlusion, 1);
+		if(pFind == NULL || pApply == NULL) return;
+
+		const cMatrixf mtxProjection = mpCurrentFrustum->GetProjectionMatrix();
+		const float fWidth = (float)set.mlWidth, fHeight = (float)set.mlHeight;
+		if(!SetScenePostFrameBuffer(mpPs3AoFrameBuffer, false)) return;
+		SetupScenePostDraw(pFind->mpProgram);
+		pFind->mpProgram->SetVec4f(pFind->mvVars[cPs3FastEffect::eAoTexel],
+			1.0f / fWidth, 1.0f / fHeight, fWidth, fHeight);
+		float fBias;
+		const cVector3f vScale = GetPs3DepthScale(fBias);
+		pFind->mpProgram->SetVec4f(pFind->mvVars[cPs3FastEffect::eAoDepth],
+			vScale.x, vScale.y, vScale.z, fBias);
+		const float fRadius = 0.5f;
+		float fEnd = 25.0f;
+		if(mpCurrentWorld->GetFogActive())
+			fEnd = cMath::Clamp(mpCurrentWorld->GetFogEnd() * 0.7f, 2.0f, fEnd);
+		pFind->mpProgram->SetVec4f(pFind->mvVars[cPs3FastEffect::eAoRadius],
+			fRadius * 0.5f * fHeight * mtxProjection.m[1][1], 1.0f / fRadius,
+			-2.0f / fEnd, 2.0f);
+		SetTexture(0, set.mpDepthTexture);
+		SetTextureRange(NULL, 1);
+		DrawCurrent();
+
+		SetTextureRange(NULL, 0);
+		SetScenePostFrameBuffer(mpSceneFrameBuffer, false);
+		SetupScenePostDraw(pApply->mpProgram);
+		SetBlendMode(eMaterialBlendMode_PremulAlpha);
+		pApply->mpProgram->SetVec4f(pApply->mvVars[cPs3FastEffect::eAoTexel],
+			1.0f / 640.0f, 1.0f / 360.0f, 640.0f, 360.0f);
+		pApply->mpProgram->SetVec4f(pApply->mvVars[cPs3FastEffect::eAoRadius],
+			(float)lStrength * 0.01f, 0.0f, 0.0f, 0.0f);
+		mpPs3DepthTexture = set.mpDepthTexture;
+		mlPs3DepthFrame = GetRenderFrameCount();
+		SetTexture(0, mpPs3AoColor);
+		SetTextureRange(NULL, 1);
+		DrawCurrent();
+
+		SetTextureRange(NULL, 0);
+		SetVertexBuffer(NULL);
+		SetProgram(NULL);
+		SetBlendMode(eMaterialBlendMode_None);
+		SetCullActive(true);
+		SetDepthTest(true);
+		SetFrustumProjection(mpCurrentFrustum);
+	}
+#endif
 
 	void cRendererVitaForward::SetupScenePostDraw(iGpuProgram *apProgram)
 	{
@@ -1885,7 +2362,20 @@ namespace hpl {
 #endif
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
+#if defined(HPL2_PS3)
+		/* This pass covers every display pixel, two million of them at 1080p,
+		 * so the curve is picked here instead of in the shader. */
+		float fPs3Blend = 0.0f;
+		const int lPs3Curve = mbPs3GammaResolved ? 0 : GetPs3GammaCurve(fPs3Blend);
+		cPs3FastEffect *pPs3Fast = Ps3FastEffectsEnabled()
+			? GetPs3FastEffect(ePs3FastEffect_Composite, lPs3Curve) : NULL;
+		SetupScenePostDraw(pPs3Fast ? pPs3Fast->mpProgram : mpSceneCompositeProgram);
+		if(pPs3Fast) pPs3Fast->mpProgram->SetFloat(
+			pPs3Fast->mvVars[cPs3FastEffect::eBlend], fPs3Blend);
+		else
+#else
 		SetupScenePostDraw(mpSceneCompositeProgram);
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const float fInverseGamma = VitaForwardCompositeAbInverseGamma(
 			mpLowLevelGraphics->GetGammaCorrection(),
@@ -1937,7 +2427,44 @@ namespace hpl {
 	{
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
+#if defined(HPL2_PS3)
+		float fPs3Blend = 0.0f;
+		const int lPs3Curve = GetPs3GammaCurve(fPs3Blend);
+		const bool bPs3Distort = abApplyDistortion &&
+			(mfInsanityWaveAlpha > 0.0001f || mfInsanityZoomAlpha > 0.0001f);
+		static const bool bPs3Edges = PS3ConfigNumber("noedges.cfg", 1) == 0;
+		cPs3FastEffect *pPs3Fast = Ps3FastEffectsEnabled() && !abApplyFinalGamma
+			? GetPs3FastEffect(ePs3FastEffect_SceneEffects,
+				(bPs3Distort ? 1 : 0) | (mfRadialBlurSize > 0.0001f ? 2 : 0) |
+				(mfSepiaAmount > 0.0001f ? 4 : 0) |
+				(lPs3Curve == 1 ? 8 : 0) | (mbPs3BloomReady ? 16 : 0) |
+				(bPs3Edges ? 32 : 0)) : NULL;
+		mbPs3GammaResolved = pPs3Fast != NULL && lPs3Curve == 1;
+		SetupScenePostDraw(pPs3Fast ? pPs3Fast->mpProgram :
+			mpSceneEffectsCompositeProgram);
+		if(pPs3Fast)
+		{
+			iGpuProgram *pProgram = pPs3Fast->mpProgram;
+			const int *pVars = pPs3Fast->mvVars;
+			const float fWidth = (float)mPerformanceSettings.mlSceneWidth;
+			const float fHeight = (float)mPerformanceSettings.mlSceneHeight;
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eSceneTexel],
+				1.0f / fWidth, 1.0f / fHeight);
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eDistortionTimeBlend],
+				mfInsanityTime, mfInsanityAnimationBlend);
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eDistortionAlpha],
+				mfInsanityWaveAlpha, mfInsanityZoomAlpha);
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eSceneSize], fWidth, fHeight);
+			// step = middle direction * (distance * 2 - start) * size, at 2/3
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eRadial],
+				mfRadialBlurSize * 4.0f / 3.0f, mfRadialBlurSize *
+				mfRadialBlurStartDistance * fWidth * 2.0f / 3.0f);
+			pProgram->SetFloat(pVars[cPs3FastEffect::eSepiaAmount], mfSepiaAmount);
+			pProgram->SetFloat(pVars[cPs3FastEffect::eBlend], fPs3Blend);
+		}
+#else
 		SetupScenePostDraw(mpSceneEffectsCompositeProgram);
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		const float fInverseGamma = abApplyFinalGamma
 			? VitaForwardCompositeAbInverseGamma(
@@ -1985,7 +2512,12 @@ namespace hpl {
 			mpSceneColorTexture);
 		SetTexture(4, mpSepiaColorMap != NULL ? mpSepiaColorMap :
 			mpSceneColorTexture);
+#if defined(HPL2_PS3)
+		SetTexture(5, mpBloomTextures[0]);
+		SetTextureRange(NULL, 6);
+#else
 		SetTextureRange(NULL, 5);
+#endif
 		DrawCurrent();
 		SetTextureRange(NULL, 0);
 		SetVertexBuffer(NULL);
@@ -1998,7 +2530,29 @@ namespace hpl {
 
 	void cRendererVitaForward::DrawImageTrailAccumulation(float afSourceAlpha)
 	{
+#if defined(HPL2_PS3)
+		cPs3FastEffect *pPs3Fast = Ps3FastEffectsEnabled()
+			? GetPs3FastEffect(ePs3FastEffect_ImageTrail,
+				mfInsanityWaveAlpha > 0.0001f || mfInsanityZoomAlpha > 0.0001f
+					? 1 : 0) : NULL;
+		SetupScenePostDraw(pPs3Fast ? pPs3Fast->mpProgram : mpImageTrailAccumProgram);
+		if(pPs3Fast)
+		{
+			iGpuProgram *pProgram = pPs3Fast->mpProgram;
+			const int *pVars = pPs3Fast->mvVars;
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eSceneTexel],
+				1.0f / (float)mPerformanceSettings.mlSceneWidth,
+				1.0f / (float)mPerformanceSettings.mlSceneHeight);
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eDistortionTimeBlend],
+				mfInsanityTime, mfInsanityAnimationBlend);
+			pProgram->SetVec2f(pVars[cPs3FastEffect::eDistortionAlpha],
+				mfInsanityWaveAlpha, mfInsanityZoomAlpha);
+			pProgram->SetFloat(pVars[cPs3FastEffect::eSourceAlpha],
+				cMath::Clamp(afSourceAlpha, 0.0f, 1.0f));
+		}
+#else
 		SetupScenePostDraw(mpImageTrailAccumProgram);
+#endif
 		mpImageTrailAccumProgram->SetVec2f(
 			mImageTrailAccumVars.mlSceneTexel,
 			1.0f / (float)mPerformanceSettings.mlSceneWidth,
@@ -2053,7 +2607,16 @@ namespace hpl {
 	void cRendererVitaForward::RunScenePostProcess()
 	{
 		if(!mbScenePostFrameActive) return;
+#if defined(HPL2_PS3)
+		// The effects pass adds it, and only runs with that gamma curve.
+		float fPs3BloomBlend;
+		mbPs3BloomReady = PS3BloomEnabled() && PS3AaGlow() == false && mPerformanceSettings.mbNativeBloom &&
+			Ps3FastEffectsEnabled() && GetPs3GammaCurve(fPs3BloomBlend) == 1 &&
+			mpBloomThresholdProgram != NULL && mpBloomBlurProgram != NULL;
+		if(mbPs3BloomReady)
+#else
 		if(mPerformanceSettings.mbNativeBloom)
+#endif
 		{
 			if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
 			{
@@ -2141,8 +2704,28 @@ namespace hpl {
 		const bool bHistoryNeedsFinalEffects =
 			mpSceneEffectsCompositeProgram != NULL &&
 			(mfRadialBlurSize > 0.0001f || mfSepiaAmount > 0.0001f);
+#if defined(HPL2_PS3)
+		/* The gamma curve is cheaper on the scene buffer than on the display,
+		 * which has five times its pixels at 1080p. */
+		mbPs3GammaResolved = false;
+		float fPs3Blend;
+#if defined(HPL2_PS3_FRAME_DUMPS)
+		static const bool bPs3OldPath = PS3ConfigNumber("fxold.cfg", 0) != 0;	// with the frozen picture
+#else
+		const bool bPs3OldPath = false;
+#endif
+		const bool bNeedsFinalEffects = (bImageTrailHistoryReady
+			? bHistoryNeedsFinalEffects : HasVisibleSceneEffects()) ||
+			(((Ps3FastEffectsEnabled() && GetPs3GammaCurve(fPs3Blend) == 1) ||
+			  // The trail is smaller than the scene, and the SPUs need the full size.
+			  (bImageTrailHistoryReady && PS3AaNeeded() && bPs3OldPath == false)) &&
+			 mpSceneEffectsResolveTexture != NULL &&
+			 mpSceneEffectsResolveFrameBuffer != NULL &&
+			 mpSceneEffectsCompositeProgram != NULL);
+#else
 		const bool bNeedsFinalEffects = bImageTrailHistoryReady
 			? bHistoryNeedsFinalEffects : HasVisibleSceneEffects();
+#endif
 		iTexture *pFinalSceneTexture = bImageTrailHistoryReady
 			? mpImageTrailHistoryTexture : mpSceneColorTexture;
 		const bool bApplyFinalDistortion = !bImageTrailHistoryReady;
@@ -2167,11 +2750,26 @@ namespace hpl {
 			}
 		}
 
+#if defined(HPL2_PS3)
+		iTexture *pPs3AaFrom = NULL;
+		if(PS3AaCreateFor(mpGraphics, mpPs3AaTexture, mPerformanceSettings) && PS3AaNeeded() &&
+			(bInternalEffectsResolved || bNeedsFinalEffects == false) &&
+			mpCurrentSettings->mbIsReflection == false)
+			pPs3AaFrom = bInternalEffectsResolved ? mpSceneEffectsResolveTexture : pFinalSceneTexture;
+		// Without a picture from the frame before, show this one as it is.
+		const bool bPs3AaShow = pPs3AaFrom && mlPs3AaFrame == GetRenderFrameCount() - 1 &&
+			mbPs3AaGamma == mbPs3GammaResolved;
+		if(bPs3AaShow) PS3AaWait();
+#endif
 		if(!SetScenePostFrameBuffer(NULL, true))
 		{
 			FailScenePostProcess("final display composite", false);
 			return;
 		}
+#if defined(HPL2_PS3)
+		if(bPs3AaShow) DrawSceneComposite(mpPs3AaTexture, false);
+		else
+#endif
 		if(bInternalEffectsResolved)
 		{
 			// The effect target remains linear; final gamma is applied exactly once
@@ -2186,6 +2784,14 @@ namespace hpl {
 		}
 		else
 			DrawSceneComposite(pFinalSceneTexture);
+#if defined(HPL2_PS3)
+		if(pPs3AaFrom)
+		{
+			// Only a picture that was taken may be shown in the next frame.
+			if(PS3AaSend(pPs3AaFrom) || bPs3OldPath) mlPs3AaFrame = GetRenderFrameCount();
+			mbPs3AaGamma = mbPs3GammaResolved;
+		}
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		if(mbCompositeProbeEnabledForDiagnostics)
 		{
@@ -2214,7 +2820,7 @@ namespace hpl {
 		mlLastCompositeFenceUsForDiagnostics = 0;
 		const SceUInt64 start = sceKernelGetSystemTimeWide();
 #endif
-		RunScenePostProcess();
+		{ PS3_RPROF("    rs: post"); RunScenePostProcess(); }
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlLastPostProcessUs = VitaForwardElapsedUs(start);
 #endif
@@ -2276,12 +2882,98 @@ namespace hpl {
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		SceUInt64 phaseStart = sceKernelGetSystemTimeWide();
 #endif
-		BuildFrameLightLists();
+		{ PS3_RPROF("    rs: light lists"); BuildFrameLightLists(); }
+#if defined(HPL2_PS3)
+		{
+			PS3_RPROF("    rs: spu light kick");
+			if(gbLsPending) { ps3_lightsel_wait(); gbLsPending = false; }
+			gbLsValid = false;
+			gvLsLightEntries.clear();
+			gvLsSpotEntries.clear();
+			gvLsObjectPtrs.clear();
+			gvLsHashKeys.clear();
+			glLsCursor = 0;
+			const std::vector<cVitaForwardLightBroadPhaseEntry>& entries =
+				mvFrameLocalLightBroadPhaseStable;
+			const int lSolids = mpCurrentRenderList->GetSolidObjectNum();
+			const size_t lPadded = ((size_t)cMath::Max(lSolids, 0) + LS_CHUNK - 1) /
+				LS_CHUNK * LS_CHUNK;
+			if(lSolids > 0 && entries.size() <= LS_MAX_LIGHTS)
+			{
+				if(gpLsLights == NULL)
+					gpLsLights = (ls_light_t*)memalign(128, LS_MAX_LIGHTS * sizeof(ls_light_t));
+				if(lPadded > glLsCapacity)
+				{
+					free(gpLsObjects); free(gpLsResults);
+					glLsCapacity = lPadded * 2;
+					gpLsObjects = (ls_object_t*)memalign(128, glLsCapacity * sizeof(ls_object_t));
+					gpLsResults = (ls_result_t*)memalign(128, glLsCapacity * sizeof(ls_result_t));
+				}
+				unsigned int lLights = 0;
+				for(size_t i = 0; i < entries.size(); ++i)
+				{
+					iLight *pLight = static_cast<iLight*>(entries[i].mpStableId);
+					if(pLight->GetLightType() != eLightType_Point)
+					{
+						gvLsSpotEntries.push_back(entries[i]);
+						continue;
+					}
+					ls_light_t& l = gpLsLights[lLights];
+					const cVector3f& vPos = pLight->GetWorldPosition();
+					l.px = vPos.x; l.py = vPos.y; l.pz = vPos.z;
+					l.radius = LightSelectionRadius(pLight);
+					l.intensity = LightSelectionIntensity(pLight);
+					l.falloff = (uint32_t)VitaForwardSanitizeFalloffMode(
+						pLight->GetVitaFalloffMode());
+					l.index = lLights;
+					gvLsLightEntries.push_back(entries[i]);
+					++lLights;
+				}
+				gvLsObjectPtrs.resize((size_t)lSolids);
+				size_t lHashSize = 64;
+				while(lHashSize < (size_t)lSolids * 2) lHashSize <<= 1;
+				glLsHashMask = lHashSize - 1;
+				gvLsHashKeys.assign(lHashSize, (iRenderable*)NULL);
+				gvLsHashValues.resize(lHashSize);
+				for(int i = 0; i < lSolids; ++i)
+				{
+					iRenderable *pObject = mpCurrentRenderList->GetSolidObject(i);
+					gvLsObjectPtrs[(size_t)i] = pObject;
+					for(size_t h = Ps3LsHash(pObject) & glLsHashMask; ;
+						h = (h + 1) & glLsHashMask)
+					{
+						if(gvLsHashKeys[h] == pObject) break;
+						if(gvLsHashKeys[h] == NULL)
+						{
+							gvLsHashKeys[h] = pObject;
+							gvLsHashValues[h] = (unsigned int)i;
+							break;
+						}
+					}
+					cBoundingVolume *pBV = pObject->GetBoundingVolume();
+					const cVector3f& vMin = pBV->GetMin();
+					const cVector3f& vMax = pBV->GetMax();
+					const cVector3f& vC = pBV->GetWorldCenter();
+					ls_object_t& o = gpLsObjects[i];
+					o.minx = vMin.x; o.miny = vMin.y; o.minz = vMin.z;
+					o.maxx = vMax.x; o.maxy = vMax.y; o.maxz = vMax.z;
+					o.cx = vC.x; o.cy = vC.y; o.cz = vC.z;
+				}
+				__sync_synchronize();
+				gbLsPending = gpLsLights && gpLsObjects && gpLsResults &&
+					ps3_lightsel_start(gpLsLights, lLights, gpLsObjects,
+						gpLsResults, (unsigned)lSolids) != 0;
+			}
+		}
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlLastLightListBuildUs = VitaForwardElapsedUs(phaseStart);
 #endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		RenderFrameShadowMap();
+#endif
+#if defined(HPL2_PS3)
+		{ PS3_RPROF("    rs: shadow maps"); RenderPs3Shadows(); }
 #endif
 		if(!mbLoggedFirstVisibleScene &&
 			mpCurrentRenderList->GetSolidObjectNum() > 0)
@@ -2298,19 +2990,22 @@ namespace hpl {
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		phaseStart = sceKernelGetSystemTimeWide();
 #endif
-		RenderSolidObjects();
+		{ PS3_RPROF("    rs: solids"); RenderSolidObjects(); }
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlLastSolidPassUs = VitaForwardElapsedUs(phaseStart);
 #endif
 
 		// Register halo sources for backends that can answer non-blocking queries.
 		// The translucent pass uses a depth-tested fallback when Vita cannot.
-		AssignAndRenderOcclusionQueryObjects(false, NULL, true);
+		{ PS3_RPROF("    rs: occlusion"); AssignAndRenderOcclusionQueryObjects(false, NULL, true); }
 
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		phaseStart = sceKernelGetSystemTimeWide();
 #endif
-		RenderDecals();
+		{ PS3_RPROF("    rs: decals"); RenderDecals(); }
+#if defined(HPL2_PS3)
+		{ PS3_RPROF("    rs: corners"); DrawPs3Occlusion(); }
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlLastDecalPassUs = VitaForwardElapsedUs(phaseStart);
 #endif
@@ -2320,7 +3015,7 @@ namespace hpl {
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		phaseStart = sceKernelGetSystemTimeWide();
 #endif
-		RenderTranslucent();
+		{ PS3_RPROF("    rs: translucent"); RenderTranslucent(); }
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 		mlLastTranslucentPassUs = VitaForwardElapsedUs(phaseStart);
 #endif
@@ -2371,6 +3066,9 @@ namespace hpl {
 
 	void cRendererVitaForward::BuildFrameLightLists()
 	{
+#if defined(HPL2_PS3)
+		++glPs3PriorityFrame;
+#endif
 		// This token also distinguishes multiple render views within one engine
 		// frame. Zero remains the never-built value after construction.
 		++mlFrameLightUploadGeneration;
@@ -2626,7 +3324,7 @@ namespace hpl {
 		aPacket.mlRenderFrame = GetRenderFrameCount();
 
 		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		eVitaForwardFalloffMode spotFalloffMode =
 			eVitaForwardFalloffMode_Core;
 		if(apLight->GetLightType() == eLightType_Spot)
@@ -2731,7 +3429,7 @@ namespace hpl {
 		cLightSlotCacheEntry& aCache)
 	{
 		cVitaForwardRenderableCacheIdentity objectIdentity;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		objectIdentity.mlLifetimeId = apObject->GetVitaRendererLifetimeId();
 #endif
 		objectIdentity.mlUniqueId = apObject->GetUniqueID();
@@ -2885,6 +3583,47 @@ namespace hpl {
 		const std::vector<cVitaForwardLightBroadPhaseEntry>& stableEntries =
 			abDynamicOnly ? mvFrameDynamicLocalLightBroadPhaseStable
 				: mvFrameLocalLightBroadPhaseStable;
+#if defined(HPL2_PS3)
+		bool pLsMissing = false;
+		if(!abDynamicOnly)
+		{
+			const ls_result_t *pLs = Ps3LsFind(apObject);
+			pLsMissing = true;
+			if(pLs != NULL && pLs->overflow == 0)
+			{
+				cPS3ProfScope oProf("        ls: spu merge + spots");
+				// Point lights came from the SPU; test the rest here.
+				for(size_t i = 0; i < gvLsSpotEntries.size(); ++i)
+				{
+					const cVitaForwardLightBroadPhaseEntry& entry = gvLsSpotEntries[i];
+					iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+					if(!VitaForwardLightBroadPhaseMayIntersectObject(entry,
+						aObjectBoundsState.mfMinX, aObjectBoundsState.mfMaxX,
+						aObjectBoundsState.mfMinY, aObjectBoundsState.mfMaxY,
+						aObjectBoundsState.mfMinZ, aObjectBoundsState.mfMaxZ) ||
+						!FrameLightEntryIntersectsObject(entry, apObject))
+						continue;
+					mvDynamicLightSelectionScratch.push_back(
+						cLightSlotCandidate(pLight, GameplayLightPriority(pLight),
+							CalculateLightScore(pLight, apObjectBounds),
+							entry.mlStableOrder));
+				}
+				for(unsigned int k = 0; k < pLs->count; ++k)
+				{
+					const cVitaForwardLightBroadPhaseEntry& entry =
+						gvLsLightEntries[pLs->light[k]];
+					iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+					mvDynamicLightSelectionScratch.push_back(
+						cLightSlotCandidate(pLight, GameplayLightPriority(pLight),
+							pLs->score[k], entry.mlStableOrder));
+				}
+				std::sort(mvDynamicLightSelectionScratch.begin(),
+					mvDynamicLightSelectionScratch.end(), cPs3StableOrderLess());
+				return;
+			}
+		}
+		cPS3ProfScope oFallbackProf(pLsMissing ? "        ls: ppu gather (no spu result or over 30)" : "        ls: ppu gather");
+#endif
 		const std::vector<cVitaForwardLightBroadPhaseEntry>& sortedEntries =
 			abDynamicOnly ? mvFrameDynamicLocalLightBroadPhase
 				: mvFrameLocalLightBroadPhase;
@@ -2960,8 +3699,14 @@ namespace hpl {
 		// therefore exact for any renderable whose bounds remain unchanged, not
 		// only objects carrying the authored static flag. Moving/deforming objects
 		// invalidate in PrepareLightCacheEntry and rebuild on the same selection.
+#if defined(HPL2_PS3)
+		// Test: the cached static-light path drops lights that the live scan
+		// finds (objects lit by a light rendered with none). Scan live on PS3.
+		const bool bUseStaticInfluenceCache = false;
+#else
 		const bool bUseStaticInfluenceCache =
 			!mvStaticLightStateSnapshot.empty();
+#endif
 		if(bUseStaticInfluenceCache)
 		{
 			pObjectCache = &mLightSlotCache[apObject];
@@ -3012,9 +3757,67 @@ namespace hpl {
 			}
 		}
 
-		cColor omittedPointAmbient(0.0f, 0.0f, 0.0f, 1.0f);
 		const unsigned int lSlotLimit = static_cast<unsigned int>(
 			GetMaximumActiveLights());
+#if defined(HPL2_PS3)
+		// Fast path: the SPU found the point lights. With no more lights than
+		// slots, every light is used and the omitted-light fill is zero, so
+		// the result is the candidates in stable order plus the box ambient.
+		if(!bUseStaticInfluenceCache)
+		{
+			const ls_result_t *pLs = Ps3LsFind(apObject);
+			if(pLs != NULL && pLs->overflow == 0 && pLs->count <= lSlotLimit)
+			{
+				cPS3ProfScope oFastProf("        ls: spu fast path");
+				cLightSlotCandidate fast[kMaxForwardLights];
+				unsigned int lFast = 0;
+				bool bTooMany = false;
+				for(size_t i = 0; i < gvLsSpotEntries.size() && !bTooMany; ++i)
+				{
+					const cVitaForwardLightBroadPhaseEntry& entry = gvLsSpotEntries[i];
+					if(!VitaForwardLightBroadPhaseMayIntersectObject(entry,
+						objectBoundsState.mfMinX, objectBoundsState.mfMaxX,
+						objectBoundsState.mfMinY, objectBoundsState.mfMaxY,
+						objectBoundsState.mfMinZ, objectBoundsState.mfMaxZ) ||
+						!FrameLightEntryIntersectsObject(entry, apObject))
+						continue;
+					if(lFast + pLs->count >= lSlotLimit) { bTooMany = true; break; }
+					iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+					fast[lFast++] = cLightSlotCandidate(pLight,
+						GameplayLightPriority(pLight),
+						CalculateLightScore(pLight, pObjectBounds),
+						entry.mlStableOrder);
+				}
+				if(!bTooMany)
+				{
+					for(unsigned int k = 0; k < pLs->count; ++k)
+					{
+						const cVitaForwardLightBroadPhaseEntry& entry =
+							gvLsLightEntries[pLs->light[k]];
+						iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+						fast[lFast++] = cLightSlotCandidate(pLight,
+							GameplayLightPriority(pLight), pLs->score[k],
+							entry.mlStableOrder);
+					}
+					std::sort(fast, fast + lFast, cPs3StableOrderLess());
+					if(!mLightSlotCache.empty()) mLightSlotCache.erase(apObject);
+					alSelectedCount = static_cast<int>(lFast);
+					for(unsigned int i = 0; i < lFast; ++i)
+					{
+						apSelectedLights[i].mpLight = const_cast<iLight*>(
+							static_cast<const iLight*>(fast[i].mpStableId));
+						apSelectedLights[i].mlGameplayPriority =
+							fast[i].mlGameplayPriority;
+						apSelectedLights[i].mfScore = fast[i].mfScore;
+						apSelectedLights[i].mlStableOrder =
+							static_cast<int>(fast[i].mlStableOrder);
+					}
+					return;
+				}
+			}
+		}
+#endif
+		cColor omittedPointAmbient(0.0f, 0.0f, 0.0f, 1.0f);
 		cLightSlotCandidate directCandidates[kMaxForwardLights];
 		unsigned int lCandidateCount = 0;
 		mvLightSelectionScratch.clear();
@@ -3117,6 +3920,9 @@ namespace hpl {
 			}
 		}
 
+#if defined(HPL2_PS3)
+		cPS3ProfScope oPolicyProf("        ls: slot policy + ambient");
+#endif
 		cLightSlotCandidate selected[kMaxForwardLights];
 		unsigned int lSelectedCount = lCandidateCount;
 		if(lCandidateCount <= lSlotLimit)
@@ -3188,6 +3994,760 @@ namespace hpl {
 		aBoxAmbient.g += cMath::Max(omittedPointAmbient.g, 0.0f);
 		aBoxAmbient.b += cMath::Max(omittedPointAmbient.b, 0.0f);
 	}
+
+
+#if defined(HPL2_PS3)
+	cRendererVitaForward::cPs3FastSolid *cRendererVitaForward::GetPs3FastSolid(
+		int alLights, int alMaps, int alSpot, int alKind)
+	{
+		if(alLights == 0) alMaps = alSpot = 0;
+		cPs3FastSolid& fast = mvPs3FastSolid[alLights][alMaps][alSpot][alKind];
+		if(fast.mbTried) return fast.mpProgram ? &fast : NULL;
+		fast.mbTried = true;
+		const char *pSource = NULL;
+		size_t lSize = 0;
+		if(!VitaGxmGetPs3FastSolidSource(alLights, alMaps, alSpot, alKind,
+			&pSource, &lSize)) return NULL;
+		fast.mpProgram = CreateInlineProgram("VitaForwardSolid",
+			&fast.mpVertexShader, &fast.mpFragmentShader, pSource);
+		if(fast.mpProgram == NULL) return NULL;
+		fast.mpProgram->SetSamplerToUnit("uDiffuseMap", 0);
+		fast.mpProgram->SetSamplerToUnit("uNormalMap", 1);
+		fast.mpProgram->SetSamplerToUnit("uSpecularMap", 2);
+		fast.mpProgram->SetSamplerToUnit("uAuxMap", 3);
+		if(alKind == 4) fast.mpProgram->SetSamplerToUnit("uAlphaMap", 6);
+		if(alSpot == 2 || alSpot == 4) fast.mpProgram->SetSamplerToUnit("uGoboMap", 4);
+		if(alSpot >= 3) fast.mpProgram->SetSamplerToUnit("uShadowMap", 5);
+		fast.mlSpot = alSpot;
+		ResolveForwardProgramVariables(fast.mpProgram, fast.mVars);
+		if(alSpot >= 2)
+		{
+			fast.mlGoboZ = alSpot >= 3 ? fast.mpProgram->GetVariableId("uPs3GoboZ") : -1;
+			fast.mlGoboX = fast.mpProgram->GetVariableId("uPs3GoboX");
+			fast.mlGoboY = fast.mpProgram->GetVariableId("uPs3GoboY");
+			fast.mlGoboW = fast.mpProgram->GetVariableId("uPs3GoboW");
+		}
+		fast.mlFalloffScale = fast.mpProgram->GetVariableId("uPs3FalloffScale");
+		fast.mlFalloffBias = fast.mpProgram->GetVariableId("uPs3FalloffBias");
+		fast.mlSpecularAlpha = fast.mpProgram->GetVariableId("uPs3SpecularAlpha");
+		fast.mlLantern = fast.mpProgram->GetVariableId("uPs3Lantern");
+		return &fast;
+	}
+
+	int cRendererVitaForward::GetPs3GammaCurve(float& afBlend) const
+	{
+		const float fExponent = cMath::Clamp(VitaForwardCompositeInverseGamma(
+			mpLowLevelGraphics->GetGammaCorrection()), 0.5f, 4.0f);
+		afBlend = 0.0f;
+		if(fabsf(fExponent - 1.0f) <= 0.0001f) return 0;
+		if(fExponent <= 1.0f) { afBlend = fExponent * 2.0f - 1.0f; return 1; }
+		if(fExponent <= 2.0f) { afBlend = fExponent - 1.0f; return 2; }
+		if(fExponent <= 3.0f) { afBlend = fExponent - 2.0f; return 3; }
+		afBlend = fExponent - 3.0f;
+		return 4;
+	}
+
+	bool cRendererVitaForward::Ps3FastEffectsEnabled() const
+	{
+		static const int lNoFast = PS3ConfigNumber("noshaderfast.cfg", 0);
+		return lNoFast == 0 || (lNoFast == 2 && (GetRenderFrameCount() & 2));
+	}
+
+	cRendererVitaForward::cPs3FastEffect *cRendererVitaForward::GetPs3FastEffect(
+		int alEffect, int alVariant)
+	{
+		cPs3FastEffect& fast = mvPs3FastEffect[alEffect][alVariant];
+		if(fast.mbTried) return fast.mpProgram ? &fast : NULL;
+		fast.mbTried = true;
+		const char *pSource = NULL;
+		size_t lSize = 0;
+		if(!VitaGxmGetPs3FastEffectSource(alEffect, alVariant, &pSource, &lSize))
+			return NULL;
+		static const char *vBases[6] = { "VitaForwardTranslucent",
+			"VitaForwardSceneComposite", "VitaForwardSceneEffectsComposite",
+			"VitaForwardImageTrailAccum", "VitaForwardTranslucent",
+			"VitaForwardSceneEffectsComposite" };
+		static const char *vNames[cPs3FastEffect::eVarCount] = { "uAlpha",
+			"uFogStartLength", "uFogFalloff", "uFogDensity", "uBlend",
+			"uSceneTexel", "uDistortionTimeBlend", "uDistortionAlpha",
+			"uSceneSize", "uRadial", "uSepiaAmount", "uSourceAlpha", "uWaves",
+			"uProjection", "uBehindMax", "uFogColor", "uUp", "uFresnel",
+			"uAoTexel", "uAoDepth", "uAoRadius" };
+		fast.mpProgram = CreateInlineProgram(vBases[alEffect],
+			&fast.mpVertexShader, &fast.mpFragmentShader, pSource);
+		if(fast.mpProgram == NULL) return NULL;
+		fast.mpProgram->SetSamplerToUnit("uDiffuseMap", 0);
+		fast.mpProgram->SetSamplerToUnit("uSceneMap", 0);
+		fast.mpProgram->SetSamplerToUnit("uNormalMap", 1);
+		fast.mpProgram->SetSamplerToUnit("uDepthMap", 1);
+		fast.mpProgram->SetSamplerToUnit("uBehindMap", 2);
+		fast.mpProgram->SetSamplerToUnit("uAmpMap0", 1);
+		fast.mpProgram->SetSamplerToUnit("uAmpMap1", 2);
+		fast.mpProgram->SetSamplerToUnit("uZoomMap", 3);
+		fast.mpProgram->SetSamplerToUnit("uSepiaMap", 4);
+		fast.mpProgram->SetSamplerToUnit("uBloomMap", 5);
+		for(int i = 0; i < cPs3FastEffect::eVarCount; ++i)
+			fast.mvVars[i] = fast.mpProgram->GetVariableId(vNames[i]);
+		return &fast;
+	}
+
+	bool cRendererVitaForward::SetupPs3FastTranslucent(cMaterial *apMaterial,
+		bool abFog, float afAlpha, float afCoverage, bool abSoft)
+	{
+		/* Selects the short program for a blended draw. False: use the general
+		 * one (no texture, dithered coverage, or gamma outside the scene
+		 * buffer). */
+		if(!Ps3FastEffectsEnabled() || afCoverage < 0.999f ||
+			apMaterial->GetTexture(eMaterialTexture_Diffuse) == NULL ||
+			fabsf(GetSceneInverseGamma() - 1.0f) >= 0.0001f) return false;
+		const int lBlend = cMath::Clamp((int)apMaterial->GetBlendMode(), 1, 5);
+		cPs3FastEffect *pFast = GetPs3FastEffect(ePs3FastEffect_Translucent,
+			lBlend + (abFog ? 8 : 0) + (abSoft ? 16 : 0));
+		if(pFast == NULL) return false;
+		SetProgram(pFast->mpProgram);
+		SetTexture(1, abSoft ? mpPs3DepthTexture : NULL);
+		if(abSoft)
+		{
+			float fBias;
+			const cVector3f vScale = GetPs3DepthScale(fBias);
+			pFast->mpProgram->SetVec4f(pFast->mvVars[cPs3FastEffect::eAoDepth],
+				vScale.x, vScale.y, vScale.z, fBias);
+			const cMatrixf& mtxProjection = mpCurrentFrustum->GetProjectionMatrix();
+			pFast->mpProgram->SetVec4f(pFast->mvVars[cPs3FastEffect::eProjection],
+				-0.5f * mtxProjection.m[0][0], 0.5f * mtxProjection.m[1][1], 0.5f, 0.5f);
+		}
+		pFast->mpProgram->SetFloat(pFast->mvVars[cPs3FastEffect::eAlpha], afAlpha);
+		if(abFog)
+		{
+			const float fLength = cMath::Max(mpCurrentWorld->GetFogEnd() -
+				mpCurrentWorld->GetFogStart(), 0.0001f);
+			pFast->mpProgram->SetVec2f(
+				pFast->mvVars[cPs3FastEffect::eFogStartLength], -1.0f / fLength,
+				-mpCurrentWorld->GetFogStart() / fLength);
+			pFast->mpProgram->SetFloat(pFast->mvVars[cPs3FastEffect::eFogFalloff],
+				cMath::Max(mpCurrentWorld->GetFogFalloffExp(), 0.0001f));
+			pFast->mpProgram->SetFloat(pFast->mvVars[cPs3FastEffect::eFogDensity],
+				mpCurrentWorld->GetFogColor().a);
+		}
+		return true;
+	}
+
+	bool cRendererVitaForward::DrawPs3Water(iRenderable *apObject,
+		cMaterial *apMaterial)
+	{
+		// 0: painted surface as before, 1: no reflection, 2: everything.
+		static const int lMode = PS3ConfigNumber("water.cfg", 2);
+		iTexture *pDiffuse = apMaterial->GetTexture(eMaterialTexture_Diffuse);
+		iTexture *pNormal = apMaterial->GetTexture(eMaterialTexture_NMap);
+		if(lMode == 0 || pDiffuse == NULL || pNormal == NULL ||
+			mpSceneFrameBuffer == NULL ||
+			mpLowLevelGraphics->GetCurrentFrameBuffer() != mpSceneFrameBuffer)
+			return false;
+
+		cMaterialType_Water_Vars *pVars =
+			static_cast<cMaterialType_Water_Vars*>(apMaterial->GetVars());
+		const bool bFog = mpCurrentWorld->GetFogActive() &&
+			apMaterial->GetAffectedByFog();
+		cPs3FastEffect *pFast = GetPs3FastEffect(ePs3FastEffect_Water,
+			(bFog ? 1 : 0) | (pVars->mbHasReflection && lMode > 1 ? 2 : 0));
+		if(pFast == NULL) return false;
+
+		// As big as the biggest scene size, so that a change of size is free.
+		const cVector2l vBehindSize(1280, 720);
+		if(mpPs3BehindWater == NULL)
+		{
+			mpPs3BehindWater = mpGraphics->CreateTexture("Ps3BehindWater",
+				eTextureType_2D, eTextureUsage_RenderTarget);
+			if(mpPs3BehindWater && !mpPs3BehindWater->CreateFromRawData(
+				cVector3l(vBehindSize.x, vBehindSize.y, 1), ePixelFormat_RGBA, NULL))
+			{
+				mpGraphics->DestroyTexture(mpPs3BehindWater);
+				mpPs3BehindWater = NULL;
+			}
+			if(mpPs3BehindWater == NULL) return false;
+			mpPs3BehindWater->SetFilter(eTextureFilter_Bilinear);
+			mpPs3BehindWater->SetWrapSTR(eTextureWrap_ClampToEdge);
+		}
+		const cVector2l vScene(mpSceneColorTexture->GetWidth(),
+			mpSceneColorTexture->GetHeight());
+		if(mlPs3BehindWaterFrame != GetRenderFrameCount())
+		{
+			mlPs3BehindWaterFrame = GetRenderFrameCount();
+			mpLowLevelGraphics->CopyFrameBufferToTexure(mpPs3BehindWater,
+				cVector2l(0, 0), vScene, cVector2l(0, 0));
+		}
+
+		SetProgram(pFast->mpProgram);
+		iGpuProgram *pProgram = pFast->mpProgram;
+		const int *pVar = pFast->mvVars;
+		pProgram->SetVec4f(pVar[cPs3FastEffect::eWaves],
+			GetTimeCount() * pVars->mfWaveSpeed, pVars->mfWaveAmplitude * 0.04f,
+			pVars->mfWaveFreq * 10.0f, pVars->mfRefractionScale);
+		const cMatrixf& mtxProjection = mpCurrentFrustum->GetProjectionMatrix();
+		const float fUsedX = (float)vScene.x / vBehindSize.x;
+		const float fUsedY = (float)vScene.y / vBehindSize.y;
+		pProgram->SetVec4f(pVar[cPs3FastEffect::eProjection],
+			-0.5f * mtxProjection.m[0][0] * fUsedX,
+			0.5f * mtxProjection.m[1][1] * fUsedY, 0.5f * fUsedX, 0.5f * fUsedY);
+		pProgram->SetVec2f(pVar[cPs3FastEffect::eBehindMax],
+			fUsedX - 0.5f / vBehindSize.x, fUsedY - 0.5f / vBehindSize.y);
+		if(bFog)
+		{
+			const float fLength = cMath::Max(mpCurrentWorld->GetFogEnd() -
+				mpCurrentWorld->GetFogStart(), 0.0001f);
+			pProgram->SetVec2f(pVar[cPs3FastEffect::eFogStartLength],
+				-1.0f / fLength, -mpCurrentWorld->GetFogStart() / fLength);
+			pProgram->SetFloat(pVar[cPs3FastEffect::eFogFalloff],
+				cMath::Max(mpCurrentWorld->GetFogFalloffExp(), 0.0001f));
+			pProgram->SetColor4f(pVar[cPs3FastEffect::eFogColor],
+				mpCurrentWorld->GetFogColor());
+		}
+		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
+		pProgram->SetVec3f(pVar[cPs3FastEffect::eUp],
+			mtxView.m[0][1], mtxView.m[1][1], mtxView.m[2][1]);
+		// fade = saturate(viewZ * z + w), view z being negative ahead.
+		float fFadeScale = 0.0f, fFadeBias = 1.0f;
+		if(pVars->mfReflectionFadeEnd > 0)
+		{
+			const float fLength = cMath::Max(pVars->mfReflectionFadeEnd -
+				pVars->mfReflectionFadeStart, 0.0001f);
+			fFadeScale = 1.0f / fLength;
+			fFadeBias = 1.0f + pVars->mfReflectionFadeStart / fLength;
+		}
+		pProgram->SetVec4f(pVar[cPs3FastEffect::eFresnel], pVars->mfFrenselBias,
+			pVars->mfFrenselPow, fFadeScale, fFadeBias);
+
+		SetBlendMode(eMaterialBlendMode_None);
+		SetTexture(0, pDiffuse);
+		SetTexture(1, pNormal);
+		SetTexture(2, mpPs3BehindWater);
+		SetTextureRange(NULL, 3);
+		SetMatrix(apObject->GetModelMatrixPtr());
+		SetVertexBuffer(apObject->GetVertexBuffer());
+		DrawCurrent();
+		return true;
+	}
+
+	void cRendererVitaForward::SetupPs3FastFog(cPs3FastSolid& aSolid)
+	{
+		iGpuProgram *pProgram = aSolid.mpProgram;
+		const bool bFog = mpCurrentWorld->GetFogActive();
+		const float fLength = cMath::Max(mpCurrentWorld->GetFogEnd() -
+			mpCurrentWorld->GetFogStart(), 0.0001f);
+		// fog = saturate(viewZ * x + y), view z being negative ahead.
+		pProgram->SetVec2f(aSolid.mVars.mlFogStartLength,
+			bFog ? -1.0f / fLength : 0.0f,
+			bFog ? -mpCurrentWorld->GetFogStart() / fLength : 0.0f);
+		cColor fogColor = mpCurrentWorld->GetFogColor();
+		if(!bFog) fogColor.a = 0.0f;
+		pProgram->SetColor4f(aSolid.mVars.mlFogColor, fogColor);
+		pProgram->SetFloat(aSolid.mVars.mlFogFalloff,
+			cMath::Max(mpCurrentWorld->GetFogFalloffExp(), 0.0001f));
+	}
+
+	const cVitaForwardFrameLightUploadPacket&
+	cRendererVitaForward::GetFrameLightPacket(const cSelectedLight& aLight,
+		cVitaForwardFrameLightUploadPacket& aFallback)
+	{
+		const int lOrder = aLight.mlStableOrder;
+		if(lOrder >= 0 && static_cast<size_t>(lOrder) <
+			mvFrameLightUploadPackets.size())
+		{
+			const cVitaForwardFrameLightUploadPacket& packet =
+				mvFrameLightUploadPackets[static_cast<size_t>(lOrder)];
+			if(VitaForwardFrameLightUploadPacketMatches(packet, aLight.mpLight,
+				mpCurrentFrustum, static_cast<unsigned int>(lOrder),
+				mlFrameLightUploadGeneration, GetRenderFrameCount()))
+				return packet;
+		}
+		BuildFrameLightUploadPacket(aLight.mpLight,
+			lOrder >= 0 ? static_cast<unsigned int>(lOrder) : 0, aFallback);
+		return aFallback;
+	}
+
+	/* The falloff ramps of EvaluateFalloff in the shader source, by mode:
+	 * position = saturate((coordinate - start) / (end - start)). */
+	static const float gvPs3FalloffStart[3] = {
+		0.0549019608f, 0.7568627451f, 0.9607843137f };
+	static const float gvPs3FalloffInvLength[3] = {
+		1.0f / (1.0039215686f - 0.0549019608f),
+		1.0f / (0.9921568627f - 0.7568627451f),
+		1.0f / (0.9921568627f - 0.9607843137f) };
+	static const float gvPs3FalloffPeak[3] = { 1.0f, 1.0f, 0.9882352941f };
+
+	extern bool gbPS3AllShadowCasters;	// Renderer.cpp
+	static const int kPs3ShadowSize = 512;
+
+	bool cRendererVitaForward::CreatePs3DepthProgram()
+	{
+		if(mpPs3ShadowProgram) return true;
+		mpPs3ShadowProgram = CreateInlineProgram("VitaForwardShadowCaster",
+			&mpPs3ShadowVertexShader, &mpPs3ShadowFragmentShader);
+		if(mpPs3ShadowProgram == NULL) return false;
+		mpPs3ShadowProgram->SetSamplerToUnit("uAlphaMap", 0);
+		mvPs3ShadowVars[0] = mpPs3ShadowProgram->GetVariableId("uHasAlpha");
+		mvPs3ShadowVars[1] = mpPs3ShadowProgram->GetVariableId("uCoverage");
+		mvPs3ShadowVars[2] = mpPs3ShadowProgram->GetVariableId("uUvMatrix");
+		return true;
+	}
+
+	/* The glow around a flame is a flat square that always faces the camera.
+	 * Cut off by the depth buffer, its edge slides over the lamp as the camera
+	 * moves. So, as on the PC, it is drawn whole, and as strong as the part of
+	 * the flame that can be seen: the GPU counts the pixels of a box around the
+	 * flame, with and without the depth test. The answer comes a few frames
+	 * later, and the glow follows it smoothly. */
+	void cRendererVitaForward::MeasurePs3Halos()
+	{
+		static const bool bOn = PS3ConfigNumber("nohalofix.cfg", 0) == 0;
+		if(bOn == false || mpCurrentSettings->mbIsReflection ||
+			mpShapeBox == NULL || CreatePs3DepthProgram() == false) return;
+		const int lFrame = GetRenderFrameCount();
+
+		// Answers, oldest first.
+		for(unsigned int i = 1; i <= 4; ++i)
+		{
+			const unsigned int lSet = (mlPs3HaloSet + i) % 4;
+			std::vector<iRenderable*>& vSet = mvPs3HaloSets[lSet];
+			if(vSet.empty() || PS3PixelMarksReady(lSet) == false) continue;
+			for(size_t h = 0; h < vSet.size(); ++h)
+			{
+				std::map<iRenderable*, cPs3Halo>::iterator it = m_mapPs3Halos.find(vSet[h]);
+				if(it == m_mapPs3Halos.end()) continue;
+				const int lSeen = (int)(PS3PixelMarkValue(lSet, h * 2 + 1) - PS3PixelMarkValue(lSet, h * 2));
+				const int lAll = (int)(PS3PixelMarkValue(lSet, h * 2 + 2) - PS3PixelMarkValue(lSet, h * 2 + 1));
+				if(lAll <= 0 || lSeen < 0) { it->second.mfTarget = 0; continue; }
+				const float fSeen = cMath::Min((float)lSeen / (float)lAll, 1.0f);
+				if(it->second.mfAlpha < 0) it->second.mfAlpha = fSeen;
+				it->second.mfTarget = fSeen;
+			}
+			vSet.clear();
+		}
+
+		mlPs3HaloSet = (mlPs3HaloSet + 1) % 4;
+		std::vector<iRenderable*>& vNow = mvPs3HaloSets[mlPs3HaloSet];
+		vNow.clear();
+		cRenderableVecIterator objectIt =
+			mpCurrentRenderList->GetArrayIterator(eRenderListType_Translucent);
+		while(objectIt.HasNext())
+		{
+			iRenderable *pObject = objectIt.Next();
+			if(pObject->GetRenderType() != eRenderableType_Billboard ||
+				pObject->UsesOcclusionQuery() == false) continue;
+			std::map<iRenderable*, cPs3Halo>::iterator it = m_mapPs3Halos.find(pObject);
+			if(it == m_mapPs3Halos.end() || it->second.mlFrame < lFrame - 8)
+			{
+				cPs3Halo& halo = m_mapPs3Halos[pObject];
+				halo.mfAlpha = -1.0f;	// not known yet
+				halo.mfTarget = 0;
+				halo.mlFrame = lFrame;
+				it = m_mapPs3Halos.find(pObject);
+			}
+			cPs3Halo& halo = it->second;
+			halo.mlFrame = lFrame;
+			if(halo.mfAlpha >= 0)
+			{
+				halo.mfAlpha += (halo.mfTarget - halo.mfAlpha) * 0.4f;
+				if(cMath::Abs(halo.mfTarget - halo.mfAlpha) < 0.01f) halo.mfAlpha = halo.mfTarget;
+			}
+			if(vNow.size() < (kPS3PixelMarks - 1) / 2) vNow.push_back(pObject);
+		}
+		if(m_mapPs3Halos.size() > 256)
+		{
+			std::map<iRenderable*, cPs3Halo>::iterator it = m_mapPs3Halos.begin();
+			while(it != m_mapPs3Halos.end())
+			{
+				if(it->second.mlFrame < lFrame - 8) m_mapPs3Halos.erase(it++);
+				else ++it;
+			}
+		}
+		if(vNow.empty()) return;
+
+		SetDepthWrite(false);
+		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
+		SetBlendMode(eMaterialBlendMode_None);
+		SetAlphaMode(eMaterialAlphaMode_Solid);
+		SetChannelMode(eMaterialChannelMode_None);
+		SetTextureRange(NULL, 0);
+		SetProgram(mpPs3ShadowProgram);
+		mpPs3ShadowProgram->SetFloat(mvPs3ShadowVars[0], 0.0f);
+		mpPs3ShadowProgram->SetFloat(mvPs3ShadowVars[1], 1.0f);
+		mpPs3ShadowProgram->SetMatrixf(mvPs3ShadowVars[2], cMatrixf::Identity);
+		SetVertexBuffer(mpShapeBox);
+		PS3PixelMark(mlPs3HaloSet, 0, false);
+		for(size_t h = 0; h < vNow.size(); ++h)
+		{
+			cBillboard *pHalo = static_cast<cBillboard*>(vNow[h]);
+			cPs3Halo& halo = m_mapPs3Halos[vNow[h]];
+			halo.m_mtxSource = cMath::MatrixMul(pHalo->GetWorldMatrix(),
+				cMath::MatrixScale(pHalo->GetHaloSourceSize()));
+			SetMatrix(&halo.m_mtxSource);
+			SetDepthTest(true);
+			DrawCurrent();
+			PS3PixelMark(mlPs3HaloSet, h * 2 + 1, false);
+			SetDepthTest(false);
+			DrawCurrent();
+			PS3PixelMark(mlPs3HaloSet, h * 2 + 2, h + 1 == vNow.size());
+		}
+		SetDepthTest(true);
+		SetChannelMode(eMaterialChannelMode_RGBA);
+	}
+
+	bool cRendererVitaForward::CreatePs3Shadows()
+	{
+		if(mlPs3ShadowState != 0) return mlPs3ShadowState > 0;
+		mlPs3ShadowState = -1;
+		if(PS3ConfigNumber("noshadows.cfg", 0) != 0) return false;
+		if(CreatePs3DepthProgram() == false) return false;
+
+		// Only depth is kept; the colour target is there because there has to
+		// be one, and it borrows memory that is only used after the scene.
+		const cVector2l vSize(kPs3ShadowSize, kPs3ShadowSize);
+		mpPs3ShadowColor = mpGraphics->CreateTexture("Ps3ShadowColor",
+			eTextureType_2D, eTextureUsage_RenderTarget);
+		bool bOk = mpPs3ShadowColor && mpSceneEffectsResolveTexture &&
+			PS3ShareTexture(mpPs3ShadowColor, mpSceneEffectsResolveTexture, vSize.x, vSize.y);
+		for(int i = 0; bOk && i < kPs3Shadows; ++i)
+		{
+			cPs3Shadow& shadow = mvPs3Shadows[i];
+			shadow.mpDepth = mpGraphics->CreateDepthStencilBuffer(vSize, 24, 8, false);
+			shadow.mpTexture = mpGraphics->CreateTexture("Ps3Shadow",
+				eTextureType_2D, eTextureUsage_RenderTarget);
+			shadow.mpFrameBuffer = mpGraphics->CreateFrameBuffer("Ps3Shadow");
+			bOk = shadow.mpDepth && shadow.mpTexture && shadow.mpFrameBuffer &&
+				PS3ShareDepth(shadow.mpTexture, shadow.mpDepth, true);
+			if(bOk == false) break;
+			shadow.mpTexture->SetFilter(eTextureFilter_Bilinear);
+			shadow.mpTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+			shadow.mpFrameBuffer->SetTexture2D(0, mpPs3ShadowColor);
+			shadow.mpFrameBuffer->SetDepthStencilBuffer(shadow.mpDepth);
+			bOk = shadow.mpFrameBuffer->CompileAndValidate();
+		}
+		if(bOk == false)
+		{
+			Warning("No memory for shadow maps\n");
+			DestroyPs3Shadows();
+			mlPs3ShadowState = -1;
+			return false;
+		}
+		mlPs3ShadowState = 1;
+		return true;
+	}
+
+	void cRendererVitaForward::DestroyPs3Shadows()
+	{
+		for(int i = 0; i < kPs3Shadows; ++i)
+		{
+			cPs3Shadow& shadow = mvPs3Shadows[i];
+			if(shadow.mpFrameBuffer) mpGraphics->DestroyFrameBuffer(shadow.mpFrameBuffer);
+			if(shadow.mpTexture) mpGraphics->DestroyTexture(shadow.mpTexture);
+			if(shadow.mpDepth) mpGraphics->DestoroyDepthStencilBuffer(shadow.mpDepth);
+			shadow = cPs3Shadow();
+		}
+		if(mpPs3ShadowColor) mpGraphics->DestroyTexture(mpPs3ShadowColor);
+		mpPs3ShadowColor = NULL;
+		DestroyInlineProgram(mpPs3ShadowProgram, mpPs3ShadowVertexShader,
+			mpPs3ShadowFragmentShader);
+		mpPs3ShadowProgram = NULL;
+		mlPs3ShadowState = 0;
+	}
+
+	int cRendererVitaForward::FindPs3Shadow(iLight *apLight) const
+	{
+		for(int i = 0; i < kPs3Shadows; ++i)
+			if(mvPs3Shadows[i].mpLight == apLight && mvPs3Shadows[i].mbReady) return i;
+		return -1;
+	}
+
+	void cRendererVitaForward::RenderPs3Shadows()
+	{
+		if(mpPs3ShadowWorld != mpCurrentWorld)
+		{
+			// The old world's lights are gone: only forget them.
+			mpPs3ShadowWorld = mpCurrentWorld;
+			for(int i = 0; i < kPs3Shadows; ++i)
+			{
+				mvPs3Shadows[i].mpLight = NULL;
+				mvPs3Shadows[i].mbReady = false;
+				mvPs3Shadows[i].mData.mCache = cShadowMapLightCache();
+			}
+		}
+		if(mlPs3ShadowState < 0 || Ps3FastEffectsEnabled() == false) return;
+
+		// The strongest lights around.
+		struct cWanted { iLight *mpLight; float mfScore; };
+		cWanted vWanted[kPs3Shadows];
+		int lWanted = 0;
+		const cVector3f vCamera = mpCurrentFrustum->GetOrigin();
+		for(size_t i = 0; i < mvFrameLocalLights.size(); ++i)
+		{
+			iLight *pLight = mvFrameLocalLights[i];
+			if(pLight->GetLightType() != eLightType_Spot ||
+				!pLight->GetCastShadows()) continue;
+			cLightSpot *pSpot = static_cast<cLightSpot*>(pLight);
+			const float fRadius = LightSelectionRadius(pSpot);
+			if(fRadius <= 0.0001f || !pSpot->CollidesWithFrustum(mpCurrentFrustum)) continue;
+			const float fRatio = cMath::Vector3Dist(pSpot->GetWorldPosition(), vCamera) / fRadius;
+			float fScore = LightSelectionIntensity(pSpot) * cMath::Max(1.0f - fRatio * fRatio, 0.05f);
+			// Those that have a map already keep it when it is close.
+			if(FindPs3Shadow(pLight) >= 0) fScore *= 1.3f;
+			int lPos = lWanted < kPs3Shadows ? lWanted++ : kPs3Shadows;
+			while(lPos > 0 && vWanted[lPos - 1].mfScore < fScore)
+			{
+				if(lPos < kPs3Shadows) vWanted[lPos] = vWanted[lPos - 1];
+				--lPos;
+			}
+			if(lPos < kPs3Shadows) { vWanted[lPos].mpLight = pLight; vWanted[lPos].mfScore = fScore; }
+		}
+		if(lWanted == 0 || CreatePs3Shadows() == false) return;
+
+		const int lFrame = GetRenderFrameCount();
+		cPs3Shadow *vUse[kPs3Shadows];
+		for(int i = 0; i < lWanted; ++i)
+		{
+			vUse[i] = NULL;
+			for(int j = 0; j < kPs3Shadows; ++j)
+				if(mvPs3Shadows[j].mpLight == vWanted[i].mpLight) vUse[i] = &mvPs3Shadows[j];
+			if(vUse[i]) vUse[i]->mlWantedFrame = lFrame;
+		}
+		for(int i = 0; i < lWanted; ++i)
+		{
+			if(vUse[i]) continue;
+			for(int j = 0; j < kPs3Shadows; ++j)
+			{
+				cPs3Shadow& shadow = mvPs3Shadows[j];
+				if(shadow.mpLight && shadow.mlWantedFrame == lFrame) continue;
+				if(vUse[i] == NULL || shadow.mpLight == NULL ||
+					(vUse[i]->mpLight && shadow.mlWantedFrame < vUse[i]->mlWantedFrame))
+					vUse[i] = &shadow;
+			}
+			if(vUse[i] == NULL) break;
+			vUse[i]->mpLight = vWanted[i].mpLight;
+			vUse[i]->mbReady = false;
+			vUse[i]->mlWantedFrame = lFrame;
+			vUse[i]->mlCheckedFrame = -1000;
+			vUse[i]->mData.mCache = cShadowMapLightCache();
+		}
+		// Look at two of them in a frame, those first that waited longest.
+		for(int n = 0; n < 2; ++n)
+		{
+			cPs3Shadow *pNext = NULL;
+			for(int i = 0; i < lWanted; ++i)
+				if(vUse[i] && vUse[i]->mlCheckedFrame != lFrame &&
+					(pNext == NULL || vUse[i]->mlCheckedFrame < pNext->mlCheckedFrame))
+					pNext = vUse[i];
+			if(pNext == NULL) break;
+			pNext->mlCheckedFrame = lFrame;
+			const int lDraws = mlPs3ShadowDraws;
+			RenderPs3ShadowMap(*pNext);
+			// A big map is enough for one frame: the other one waits for the next.
+			if(mlPs3ShadowDraws - lDraws > 40) break;
+		}
+	}
+
+	void cRendererVitaForward::RenderPs3ShadowMap(cPs3Shadow& aShadow)
+	{
+		mvShadowCasters.resize(0);
+		SetOcclusionPlanesActive(false);
+		gbPS3AllShadowCasters = true;
+		const bool bCasters = SetupShadowMapRendering(aShadow.mpLight);
+		gbPS3AllShadowCasters = false;
+		SetOcclusionPlanesActive(true);
+		if(bCasters == false)
+		{
+			aShadow.mbReady = false;
+			return;
+		}
+		if(ShadowMapNeedsUpdate(aShadow.mpLight, &aShadow.mData) == false && aShadow.mbReady) return;
+
+		cLightSpot *pLight = static_cast<cLightSpot*>(aShadow.mpLight);
+		cFrustum *pViewFrustum = mpCurrentFrustum;
+		cFrustum *pLightFrustum = pLight->GetFrustum();
+		SetDepthTest(true);
+		SetDepthWrite(true);
+		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
+		SetBlendMode(eMaterialBlendMode_None);
+		SetAlphaMode(eMaterialAlphaMode_Solid);
+		SetChannelMode(eMaterialChannelMode_None);
+		SetTextureRange(NULL, 0);
+		mpLowLevelGraphics->SetPolygonOffsetActive(true);
+		mpLowLevelGraphics->SetPolygonOffset(
+			mpCurrentSettings->mfShadowMapBias * pLight->GetShadowMapBiasMul(),
+			mpCurrentSettings->mfShadowMapSlopeScaleBias * pLight->GetShadowMapSlopeScaleBiasMul());
+		SetFrameBuffer(aShadow.mpFrameBuffer, false, false);
+		mpLowLevelGraphics->SetClearDepth(1.0f);
+		ClearFrameBuffer(eClearFrameBufferFlag_Depth, false);
+
+		mpCurrentFrustum = pLightFrustum;
+		SetFrustumProjection(pLightFrustum);
+		SetProgram(mpPs3ShadowProgram);
+		for(size_t i = 0; i < mvShadowCasters.size(); ++i)
+		{
+			iRenderable *pObject = mvShadowCasters[i];
+			cMaterial *pMaterial = pObject->GetMaterial();
+			if(pMaterial == NULL || pMaterial->GetType()->IsTranslucent()) continue;
+			iTexture *pAlpha = pMaterial->GetTexture(eMaterialTexture_Alpha);
+			SetTexture(0, pAlpha);
+			mpPs3ShadowProgram->SetFloat(mvPs3ShadowVars[0], pAlpha ? 1.0f : 0.0f);
+			mpPs3ShadowProgram->SetFloat(mvPs3ShadowVars[1],
+				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
+			mpPs3ShadowProgram->SetMatrixf(mvPs3ShadowVars[2],
+				pMaterial->HasUvAnimation() ? pMaterial->GetUvMatrix() : cMatrixf::Identity);
+			SetMatrix(pObject->GetModelMatrix(pLightFrustum));
+			SetVertexBuffer(pObject->GetVertexBuffer());
+			DrawCurrent();
+			++mlPs3ShadowDraws;
+		}
+		static int lLogs = 0;
+		if(lLogs < 40)
+		{
+			++lLogs;
+			Log("[ps3 shadow] '%s': %u casters\n", pLight->GetName().c_str(), (unsigned)mvShadowCasters.size());
+		}
+
+		SetTextureRange(NULL, 0);
+		mpLowLevelGraphics->SetPolygonOffsetActive(false);
+		SetChannelMode(eMaterialChannelMode_RGBA);
+		mpCurrentFrustum = pViewFrustum;
+		if(mbScenePostFrameActive) SetFrameBuffer(mpSceneFrameBuffer, false, false);
+		else SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer, true, true);
+		SetFrustumProjection(pViewFrustum);
+		aShadow.mbReady = true;
+	}
+
+	int cRendererVitaForward::FindPs3Gobo(const cSelectedLight *apSelectedLights,
+		int alCount, int& alSpot, int& alShadow) const
+	{
+		static const bool bOn = PS3ConfigNumber("nogobos.cfg", 0) == 0;
+		alSpot = 0;
+		alShadow = -1;
+		for(int i = 0; i < alCount; ++i)
+		{
+			iLight *pLight = apSelectedLights[i].mpLight;
+			if(pLight->GetLightType() != eLightType_Spot) continue;
+			alSpot = 1;
+			if(bOn && pLight->GetGoboTexture() &&
+				pLight->GetGoboTexture()->GetType() == eTextureType_2D)
+			{
+				alShadow = FindPs3Shadow(pLight);
+				alSpot = alShadow >= 0 ? 4 : 2;
+				return i;
+			}
+		}
+		if(alSpot == 0) return -1;
+		for(int i = 0; i < alCount; ++i)
+		{
+			alShadow = FindPs3Shadow(apSelectedLights[i].mpLight);
+			if(alShadow < 0) continue;
+			alSpot = 3;
+			return i;
+		}
+		return -1;
+	}
+
+	void cRendererVitaForward::UploadPs3FastLights(cPs3FastSolid& aSolid,
+		const cSelectedLight *apSelectedLights, int alSelectedCount,
+		const cColor& aBoxAmbient, int alGobo)
+	{
+		iGpuProgram *pProgram = aSolid.mpProgram;
+		const cForwardProgramVars& vars = aSolid.mVars;
+		pProgram->SetColor3f(vars.mlBoxAmbient, aBoxAmbient);
+		if(alSelectedCount <= 0) return;
+
+		cVitaForwardFrameLightUploadPacket vFallback[kMaxForwardLights];
+		const cVitaForwardFrameLightUploadPacket *vPackets[kMaxForwardLights];
+		float fLantern = 0.0f;
+		const cVitaForwardFrameLightUploadPacket *pGoboPacket = NULL;
+		for(int i = 0; i < alSelectedCount; ++i)
+		{
+			vPackets[i] = &GetFrameLightPacket(apSelectedLights[i], vFallback[i]);
+			if(i == alGobo) pGoboPacket = vPackets[i];
+			// The hand lantern ignores normal maps; only slot 0 can do that.
+			if(vPackets[i]->mfCone < -1.5f)
+			{
+				fLantern = 1.0f;
+				std::swap(vPackets[0], vPackets[i]);
+			}
+		}
+		pProgram->SetFloat(aSolid.mlLantern, fLantern);
+		if(pGoboPacket)
+		{
+			// The shader puts the picture on the last light.
+			for(int i = 0; i < alSelectedCount; ++i)
+				if(vPackets[i] == pGoboPacket)
+				{
+					std::swap(vPackets[i], vPackets[alSelectedCount - 1]);
+					break;
+				}
+			struct cGoboProjection { iLight *mpLight; int mlFrame; cMatrixf mMatrix; };
+			static cGoboProjection vCache[8] = {};
+			static int lNext = 0;
+			iLight *pLight = apSelectedLights[alGobo].mpLight;
+			cGoboProjection *pUse = NULL;
+			for(int i = 0; i < 8; ++i)
+				if(vCache[i].mpLight == pLight && vCache[i].mlFrame == GetRenderFrameCount())
+					pUse = &vCache[i];
+			if(pUse == NULL)
+			{
+				pUse = &vCache[lNext++ & 7];
+				pUse->mpLight = pLight;
+				pUse->mlFrame = GetRenderFrameCount();
+				pUse->mMatrix = cMath::MatrixMul(
+					static_cast<cLightSpot*>(pLight)->GetViewProjMatrix(),
+					cMath::MatrixInverse(mpCurrentFrustum->GetViewMatrix()));
+			}
+			const cMatrixf& m = pUse->mMatrix;
+			pProgram->SetVec4f(aSolid.mlGoboX, m.m[0][0], m.m[0][1], m.m[0][2], m.m[0][3]);
+			pProgram->SetVec4f(aSolid.mlGoboY, m.m[1][0], m.m[1][1], m.m[1][2], m.m[1][3]);
+			pProgram->SetVec4f(aSolid.mlGoboW, m.m[3][0], m.m[3][1], m.m[3][2], m.m[3][3]);
+			if(aSolid.mlSpot >= 3)
+				pProgram->SetVec4f(aSolid.mlGoboZ, m.m[2][0], m.m[2][1], m.m[2][2], m.m[2][3]);
+		}
+
+		float vScale[4] = { 0, 0, 0, 0 }, vBias[4] = { 1, 1, 1, 1 };
+		float vSpecular[4] = { 0, 0, 0, 0 };
+		for(int i = 0; i < alSelectedCount; ++i)
+		{
+			const cVitaForwardFrameLightUploadPacket& packet = *vPackets[i];
+			const int lPacked = static_cast<int>(packet.mfPackedFalloffMode + 0.5f);
+			const int lRadial = cMath::Clamp(lPacked % 3, 0, 2);
+			const int lSpot = cMath::Clamp(lPacked / 3, 0, 2);
+			float fPeak = gvPs3FalloffPeak[lRadial];
+			vScale[i] = packet.mfInverseRadius * packet.mfInverseRadius *
+				gvPs3FalloffInvLength[lRadial];
+			vBias[i] = -gvPs3FalloffStart[lRadial] * gvPs3FalloffInvLength[lRadial];
+			vSpecular[i] = packet.mfColorA;
+			pProgram->SetVec4f(vars.mlLightPositionRadius[i], packet.mfPositionX,
+				packet.mfPositionY, packet.mfPositionZ, packet.mfInverseRadius);
+			if(packet.mfCone >= 0.0f && (vPackets[i] != pGoboPacket || aSolid.mlSpot == 3))
+			{
+				// coordinate = 1 - (dot(L, dir) - cos) / (1 - cos)
+				const float fInvLength = gvPs3FalloffInvLength[lSpot];
+				const float fInvCone = 1.0f / cMath::Max(1.0f - packet.mfCone, 0.0001f);
+				const float fLength = sqrtf(packet.mfDirectionX * packet.mfDirectionX +
+					packet.mfDirectionY * packet.mfDirectionY +
+					packet.mfDirectionZ * packet.mfDirectionZ);
+				const float fScale = -fInvCone * fInvLength / cMath::Max(fLength, 0.0001f);
+				fPeak *= gvPs3FalloffPeak[lSpot];
+				pProgram->SetVec4f(vars.mlLightDirectionCone[i],
+					packet.mfDirectionX * fScale, packet.mfDirectionY * fScale,
+					packet.mfDirectionZ * fScale,
+					(1.0f + packet.mfCone * fInvCone - gvPs3FalloffStart[lSpot]) *
+						fInvLength);
+			}
+			else
+				pProgram->SetVec4f(vars.mlLightDirectionCone[i], 0, 0, 0, 0);
+			pProgram->SetVec4f(vars.mlLightColor[i], packet.mfColorR * fPeak,
+				packet.mfColorG * fPeak, packet.mfColorB * fPeak, packet.mfColorA);
+		}
+		pProgram->SetVec4f(aSolid.mlFalloffScale, vScale[0], vScale[1],
+			vScale[2], vScale[3]);
+		pProgram->SetVec4f(aSolid.mlFalloffBias, vBias[0], vBias[1],
+			vBias[2], vBias[3]);
+		pProgram->SetVec4f(aSolid.mlSpecularAlpha, vSpecular[0], vSpecular[1],
+			vSpecular[2], vSpecular[3]);
+	}
+#endif
 
 	void cRendererVitaForward::UploadObjectLights(
 		const cSelectedLight *apSelectedLights, int alSelectedCount,
@@ -3663,6 +5223,8 @@ namespace hpl {
 					dynamic_cast<cTextureVitaGxm *>(pGobo);
 				metadata.mbTextureReady = pNativeGobo != NULL &&
 					pNativeGobo->IsValidForPreview();
+#elif defined(HPL2_FORWARD_RENDERER)
+				metadata.mbTextureReady = true;
 #endif
 			}
 			metadata.mbProjectionReady = mpCurrentFrustum != NULL &&
@@ -3730,9 +5292,9 @@ namespace hpl {
 		if(!mPerformanceSettings.mbAuthoredCubeReflections ||
 			!mbCubeReflectionReady || apMaterial == NULL ||
 			apMaterial->GetType() == NULL ||
+			apMaterial->GetTexture(eMaterialTexture_CubeMap) == NULL ||
 			cString::ToLowerCase(apMaterial->GetType()->GetName()) !=
-				"soliddiffuse" ||
-			apMaterial->GetTexture(eMaterialTexture_CubeMap) == NULL)
+				"soliddiffuse")
 			return false;
 
 		const bool bHasCubeAlpha =
@@ -3847,6 +5409,93 @@ namespace hpl {
 				cMatrixf::Identity);
 	}
 
+#if defined(HPL2_PS3)
+	// Every 300th frame, log what the solid draws are made of: map geometry vs
+	// entities, and how many draws would be left if they were merged further.
+	static bool gbPs3Census = false;
+	static unsigned int glPs3CensusFrame = 0;
+	struct cPs3CensusDraw
+	{
+		bool mbStatic;
+		const void *mpMaterial;
+		const void *mpBuffer;
+		size_t mlLights;
+		int mvCell[3];
+		int mlIndices;
+	};
+	static std::vector<cPs3CensusDraw> gvPs3Census;
+
+	static void Ps3CensusBegin()
+	{
+		gbPs3Census = (++glPs3CensusFrame % 300) == 0;
+		gPS3DrawStats = cPS3DrawStats();
+		gvPs3Census.clear();
+		if(gbPs3Census) { PS3GpuCountLog(); PS3GpuCountBegin(); }
+	}
+
+	template<class T>
+	static void Ps3CensusAdd(iRenderable *apObject, cMaterial *apMaterial,
+		const T *apLights, int alLights)
+	{
+		cPs3CensusDraw draw;
+		draw.mbStatic = apObject->IsStatic();
+		draw.mpMaterial = apMaterial;
+		draw.mpBuffer = apObject->GetVertexBuffer();
+		draw.mlLights = 0;
+		for(int i = 0; i < alLights; ++i)
+			draw.mlLights += ((size_t)apLights[i].mpLight >> 4) * 2654435761u;
+		const cVector3f vCenter = apObject->GetBoundingVolume()->GetWorldCenter();
+		draw.mvCell[0] = (int)floorf(vCenter.x / 10.0f);
+		draw.mvCell[1] = (int)floorf(vCenter.y / 10.0f);
+		draw.mvCell[2] = (int)floorf(vCenter.z / 10.0f);
+		draw.mlIndices = apObject->GetVertexBuffer() ?
+			apObject->GetVertexBuffer()->GetIndexNum() : 0;
+		gvPs3Census.push_back(draw);
+	}
+
+	static void Ps3CensusEnd()
+	{
+		if(gbPs3Census == false) return;
+		gbPs3Census = false;
+		int lStatic = 0, lSmall = 0, lStaticIdx = 0, lEntityIdx = 0;
+		std::set<size_t> setLights;
+		std::set<const void*> setMat, setEntMat, setEntBuffer;
+		std::set<std::pair<const void*, size_t> > setMatLight, setEntMatLight;
+		std::set<std::pair<const void*, std::pair<int, std::pair<int,int> > > > setMatCell, setEntMatCell;
+		for(size_t i = 0; i < gvPs3Census.size(); ++i)
+		{
+			const cPs3CensusDraw& d = gvPs3Census[i];
+			const std::pair<const void*, std::pair<int, std::pair<int,int> > > cell(d.mpMaterial,
+				std::make_pair(d.mvCell[0], std::make_pair(d.mvCell[1], d.mvCell[2])));
+			if(d.mlIndices < 600) ++lSmall;
+			setLights.insert(d.mlLights);
+			if(d.mbStatic)
+			{
+				++lStatic; lStaticIdx += d.mlIndices;
+				setMat.insert(d.mpMaterial);
+				setMatLight.insert(std::make_pair(d.mpMaterial, d.mlLights));
+				setMatCell.insert(cell);
+			}
+			else
+			{
+				lEntityIdx += d.mlIndices;
+				setEntMat.insert(d.mpMaterial);
+				setEntBuffer.insert(d.mpBuffer);
+				setEntMatLight.insert(std::make_pair(d.mpMaterial, d.mlLights));
+				setEntMatCell.insert(cell);
+			}
+		}
+		Log("[ps3 census] solids %d (under 200 tris %d): map %d (%d tris; materials %d, material+lights %d, material+10m cell %d), "
+			"entities %d (%d tris; materials %d, meshes %d, material+lights %d, material+10m cell %d)\n",
+			(int)gvPs3Census.size(), lSmall, lStatic, lStaticIdx / 3, (int)setMat.size(), (int)setMatLight.size(),
+			(int)setMatCell.size(), (int)gvPs3Census.size() - lStatic, lEntityIdx / 3, (int)setEntMat.size(),
+			(int)setEntBuffer.size(), (int)setEntMatLight.size(), (int)setEntMatCell.size());
+		const cPS3DrawStats& st = gPS3DrawStats;
+		Log("[ps3 census] sent for the solids: %u draws, %u program switches, %u shader copies (%u KiB), %u textures, %u matrix sets, %d light sets\n",
+			st.mlDraws, st.mlPrograms, st.mlUcodeCopies, st.mlUcodeBytes / 1024, st.mlTextures, st.mlMatrices, (int)setLights.size());
+	}
+#endif
+
 	void cRendererVitaForward::RenderSolidObjects()
 	{
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
@@ -3879,6 +5528,18 @@ namespace hpl {
 
 		if(mbForwardProgramReady)
 		{
+#if defined(HPL2_PS3)
+			// The per-light-count variants need the per-frame fog and gamma
+			// uniforms like every other forward program.
+			for(int l = 0; l < 5; ++l)
+				for(int m = 0; m < 2; ++m)
+					if(mvPs3SolidProgram[l][m])
+					{
+						ActivateForwardProgram(mvPs3SolidProgram[l][m],
+							&mvPs3SolidVars[l][m]);
+						SetupForwardFog();
+					}
+#endif
 			ActivateForwardProgram(mpForwardProgram, &mForwardVars);
 			SetupForwardFog();
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
@@ -3930,9 +5591,141 @@ namespace hpl {
 #endif
 		}
 
+#if defined(HPL2_PS3)
+		Ps3CensusBegin();
+
+		// Pick the lights of every object first, then draw objects with the
+		// same shader and lights together. Light values are baked into a copy
+		// of the shader code, so a run of such draws needs only one copy.
+		// Near objects go first, in steps of distance, so that they hide what
+		// is behind them before the GPU has shaded it.
+		struct cPs3SolidEntry
+		{
+			iRenderable *mpObject;
+			cMaterial *mpMaterial;
+			iTexture *mpDiffuse;
+			cSelectedLight mvLights[kMaxForwardLights];
+			int mlLightCount;
+			cColor mAmbient;
+			int mlVariant;
+			int mlFlags;	// material switches that are shader constants
+			size_t mlLightHash;
+			int mlDepth;
+
+			bool SameLights(const cPs3SolidEntry& aB) const
+			{
+				if(mlLightCount != aB.mlLightCount || mAmbient.r != aB.mAmbient.r ||
+					mAmbient.g != aB.mAmbient.g || mAmbient.b != aB.mAmbient.b)
+					return false;
+				for(int i = 0; i < mlLightCount; ++i)
+					if(mvLights[i].mpLight != aB.mvLights[i].mpLight ||
+						mvLights[i].mlStableOrder != aB.mvLights[i].mlStableOrder)
+						return false;
+				return true;
+			}
+		};
+		static std::vector<cPs3SolidEntry> vPs3Entries;
+		static std::vector<unsigned int> vPs3Order;
+		vPs3Entries.clear();
+		vPs3Order.clear();
+		const bool bPs3Grouped = mbForwardProgramReady && PS3FastDraw();
+		// 0: by lights only, 1: distance steps, 2: strictly by distance.
+		static const int lPs3Sort = PS3ConfigNumber("solidsort.cfg", 1);
+		const cVector3f vPs3Eye = mpCurrentFrustum->GetOrigin();
+		if(bPs3Grouped)
+		{
+			cRenderableVecIterator it =
+				mpCurrentRenderList->GetArrayIterator(eRenderListType_Diffuse);
+			while(it.HasNext())
+			{
+				iRenderable *pObject = it.Next();
+				cMaterial *pMaterial = pObject->GetMaterial();
+				if(pMaterial == NULL) continue;
+				vPs3Order.push_back((unsigned int)vPs3Entries.size());
+				vPs3Entries.push_back(cPs3SolidEntry());
+				cPs3SolidEntry& entry = vPs3Entries.back();
+				entry.mpObject = pObject;
+				entry.mpMaterial = pMaterial;
+				entry.mpDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
+				entry.mlLightCount = 0;
+				{ PS3_RPROF("      solids: light select");
+				SelectLightsForObject(pObject, entry.mvLights,
+					entry.mlLightCount, entry.mAmbient); }
+				const bool bMaps =
+					(mPerformanceSettings.mbNormalMaps && pMaterial->GetTexture(eMaterialTexture_NMap)) ||
+					(mPerformanceSettings.mbSpecularMaps && pMaterial->GetTexture(eMaterialTexture_Specular));
+				entry.mlVariant = entry.mlLightCount * 4 + (bMaps ? 2 : 0) +
+					(pMaterial->GetTexture(eMaterialTexture_CubeMap) ? 1 : 0);
+				entry.mlFlags =
+					(pMaterial->GetTexture(eMaterialTexture_NMap) ? 1 : 0) |
+					(pMaterial->GetTexture(eMaterialTexture_Specular) ? 2 : 0) |
+					(pMaterial->GetTexture(eMaterialTexture_Alpha) ? 4 : 0) |
+					(pMaterial->GetTexture(eMaterialTexture_Illumination) ? 8 : 0) |
+					(pMaterial->HasUvAnimation() ? 16 : 0);
+				entry.mlDepth = 0;
+				if(lPs3Sort > 0)
+				{
+					const cVector3f& vMin = pObject->GetBoundingVolume()->GetMin();
+					const cVector3f& vMax = pObject->GetBoundingVolume()->GetMax();
+					float fDistSqr = 0, fCenterSqr = 0;
+					for(int i = 0; i < 3; ++i)
+					{
+						const float fPos = vPs3Eye.v[i];
+						const float fDelta = fPos < vMin.v[i] ? vMin.v[i] - fPos :
+							(fPos > vMax.v[i] ? fPos - vMax.v[i] : 0.0f);
+						const float fCenter = (vMin.v[i] + vMax.v[i]) * 0.5f - fPos;
+						fDistSqr += fDelta * fDelta;
+						fCenterSqr += fCenter * fCenter;
+					}
+					// Large meshes around the camera all have distance 0, so the
+					// centre counts too.
+					const float fDist = sqrtf(fDistSqr) * 0.5f + sqrtf(fCenterSqr) * 0.5f;
+					entry.mlDepth = lPs3Sort == 1 ? (int)(log2f(1.0f + fDist) * 2.0f) :
+						(int)(fDist * 1000.0f);
+				}
+				entry.mlLightHash = 0;
+				for(int i = 0; i < entry.mlLightCount; ++i)
+					entry.mlLightHash = entry.mlLightHash * 1000003u +
+						((size_t)entry.mvLights[i].mpLight >> 4);
+			}
+			PS3_RPROF("      solids: group");
+			std::sort(vPs3Order.begin(), vPs3Order.end(),
+				[](unsigned int alA, unsigned int alB)
+			{
+				const cPs3SolidEntry& a = vPs3Entries[alA];
+				const cPs3SolidEntry& b = vPs3Entries[alB];
+				if(a.mlDepth != b.mlDepth) return a.mlDepth < b.mlDepth;
+				if(a.mlVariant != b.mlVariant) return a.mlVariant < b.mlVariant;
+				if(a.mlLightHash != b.mlLightHash) return a.mlLightHash < b.mlLightHash;
+				if(a.mAmbient.r != b.mAmbient.r) return a.mAmbient.r < b.mAmbient.r;
+				if(a.mAmbient.g != b.mAmbient.g) return a.mAmbient.g < b.mAmbient.g;
+				if(a.mAmbient.b != b.mAmbient.b) return a.mAmbient.b < b.mAmbient.b;
+				if(a.mlFlags != b.mlFlags) return a.mlFlags < b.mlFlags;
+				if(a.mpDiffuse != b.mpDiffuse) return a.mpDiffuse < b.mpDiffuse;
+				if(a.mpMaterial != b.mpMaterial) return a.mpMaterial < b.mpMaterial;
+				return alA < alB;
+			});
+		}
+		size_t lPs3Next = 0;
+		// The last draw's setup, still in place for the next one.
+		const cPs3SolidEntry *pPs3Last = NULL;
+		/* The short programs write linear colour only, which is what the scene
+		 * buffer wants. noshaderfast.cfg: 1 goes back to the general ones, 2
+		 * changes over every two frames to compare the pictures. */
+		const bool bPs3FastSolids = Ps3FastEffectsEnabled() &&
+			fabsf(GetSceneInverseGamma() - 1.0f) < 0.0001f;
+		static int lPs3FastFrame = 0;
+		++lPs3FastFrame;
+		iGpuProgram *pPs3LastProgram = NULL;
+		float fPs3LastIllumination = 0, fPs3LastCoverage = 0;
+#endif
 		cRenderableVecIterator objectIt =
 			mpCurrentRenderList->GetArrayIterator(eRenderListType_Diffuse);
+#if defined(HPL2_PS3)
+		while(bPs3Grouped ? lPs3Next < vPs3Order.size() : objectIt.HasNext())
+#else
 		while(objectIt.HasNext())
+#endif
 		{
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 			const bool bSampleObject = lSamplePlan.mlStride > 0 &&
@@ -3950,7 +5743,13 @@ namespace hpl {
 			SceUInt64 phaseStart = bSampleObject
 				? sceKernelGetSystemTimeWide() : 0;
 #endif
+#if defined(HPL2_PS3)
+			const cPs3SolidEntry *pPs3Entry =
+				bPs3Grouped ? &vPs3Entries[vPs3Order[lPs3Next++]] : NULL;
+			iRenderable *pObject = pPs3Entry ? pPs3Entry->mpObject : objectIt.Next();
+#else
 			iRenderable *pObject = objectIt.Next();
+#endif
 			cMaterial *pMaterial = pObject->GetMaterial();
 			if(pMaterial == NULL)
 			{
@@ -3999,8 +5798,19 @@ namespace hpl {
 			cSelectedLight selectedLights[kMaxForwardLights];
 			int lSelectedLightCount = 0;
 			cColor boxAmbient;
+#if defined(HPL2_PS3)
+			if(pPs3Entry)
+			{
+				for(int i = 0; i < pPs3Entry->mlLightCount; ++i)
+					selectedLights[i] = pPs3Entry->mvLights[i];
+				lSelectedLightCount = pPs3Entry->mlLightCount;
+				boxAmbient = pPs3Entry->mAmbient;
+			}
+			else
+#endif
+			{ PS3_RPROF("      solids: light select");
 			SelectLightsForObject(pObject, selectedLights,
-				lSelectedLightCount, boxAmbient);
+				lSelectedLightCount, boxAmbient); }
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 			if(bSampleObject)
 			{
@@ -4097,17 +5907,83 @@ namespace hpl {
 				pSolidVars = &mForwardSharedDiffuseAlphaVars;
 				bSharedDiffuseAlpha = true;
 			}
+#if defined(HPL2_PS3)
+			cPs3FastSolid *pPs3Fast = NULL;
+			int lPs3Gobo = -1, lPs3Shadow = -1;
+			// Holes and glow in one draw; 1 in noglowdraw.cfg brings back the
+			// second, depth-equal draw.
+			static const bool bPs3OneGlow = PS3ConfigNumber("noglowdraw.cfg", 0) == 0;
+			bool bPs3GlowDrawn = false;
+			if(pSolidProgram == mpForwardProgram && bPs3FastSolids &&
+				pDiffuse != NULL && pObject->GetCoverageAmount() >= 0.999f)
+			{
+				int lSpot;
+				lPs3Gobo = FindPs3Gobo(selectedLights, lSelectedLightCount, lSpot, lPs3Shadow);
+				pPs3Fast = GetPs3FastSolid(lSelectedLightCount,
+					pSpecular ? 2 : (pNormal ? 1 : 0), lSpot,
+					pAlpha ? (bUseIllumination && bPs3OneGlow ? 4 : 1) :
+						(bUseIllumination ? 2 : 0));
+				if(pPs3Fast)
+				{
+					bPs3GlowDrawn = pAlpha && bUseIllumination && bPs3OneGlow;
+					pSolidProgram = pPs3Fast->mpProgram;
+					pSolidVars = &pPs3Fast->mVars;
+				}
+			}
+			if(pSolidProgram == mpForwardProgram)
+			{
+				const int lVariantLights = cMath::Clamp(lSelectedLightCount, 0,
+					kPs3SolidVariantLights - 1);
+				const int lVariantMaps =
+					(pNormal != NULL || pSpecular != NULL) ? 1 : 0;
+				if(mvPs3SolidProgram[lVariantLights][lVariantMaps] != NULL)
+				{
+					pSolidProgram = mvPs3SolidProgram[lVariantLights][lVariantMaps];
+					pSolidVars = &mvPs3SolidVars[lVariantLights][lVariantMaps];
+				}
+			}
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 			if(bSampleObject)
 			{
 				lProgramChoiceUs += VitaForwardLapUs(phaseStart);
 			}
 #endif
+			PS3_RPROF("      solids: program+textures+rest");
+#if defined(HPL2_PS3)
+			const float fPs3Illumination = pObject->GetIlluminationAmount();
+			const float fPs3Coverage = pObject->GetCoverageAmount();
+			const bool bPs3SameLights = pPs3Entry != NULL && pPs3Last != NULL &&
+				pPs3LastProgram == pSolidProgram && pPs3Entry->SameLights(*pPs3Last);
+			const bool bPs3SameSetup = bPs3SameLights &&
+				pPs3Entry->mpMaterial == pPs3Last->mpMaterial &&
+				fPs3Illumination == fPs3LastIllumination && fPs3Coverage == fPs3LastCoverage;
+			pPs3Last = pPs3Entry;
+			pPs3LastProgram = pSolidProgram;
+			fPs3LastIllumination = fPs3Illumination;
+			fPs3LastCoverage = fPs3Coverage;
+			if(!bPs3SameSetup)
+			{
+#endif
 			ActivateForwardProgram(pSolidProgram, pSolidVars);
+#if defined(HPL2_PS3)
+			if(pPs3Fast && pPs3Fast->mlFrame != lPs3FastFrame)
+			{
+				SetupPs3FastFog(*pPs3Fast);
+				pPs3Fast->mlFrame = lPs3FastFrame;
+			}
+#endif
 
 			SetTexture(0, pDiffuse);
+#if defined(HPL2_PS3)
+			/* PS3 shaders fetch every map unconditionally (fetches are hoisted
+			 * out of branches), so never leave a sampled unit unbound. */
+			SetTexture(1, pNormal ? pNormal : pDiffuse);
+			SetTexture(2, pSpecular ? pSpecular : pDiffuse);
+#else
 			SetTexture(1, pNormal);
 			SetTexture(2, pSpecular);
+#endif
 			iTexture *pSharedAux = pAux;
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
 			if(pSharedAux == NULL && bUseCubeMap)
@@ -4120,6 +5996,16 @@ namespace hpl {
 			if(pSharedAux == NULL) pSharedAux = pDiffuse;
 			SetTexture(3, pSharedAux);
 			SetTextureRange(NULL, bSharedDiffuseAlpha ? 1 : 4);
+#if defined(HPL2_PS3)
+			if(bPs3GlowDrawn)
+			{
+				SetTexture(3, pMaterial->GetTexture(eMaterialTexture_Illumination));
+				SetTexture(6, pAlpha);
+			}
+			if(pPs3Fast && (pPs3Fast->mlSpot == 2 || pPs3Fast->mlSpot == 4))
+				SetTexture(4, selectedLights[lPs3Gobo].mpLight->GetGoboTexture());
+			if(pPs3Fast && lPs3Shadow >= 0) SetTexture(5, mvPs3Shadows[lPs3Shadow].mpTexture);
+#endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			if(bUseShadow) SetTexture(kVitaForwardShadowTextureUnit,
 				mpShadowColorTexture);
@@ -4157,8 +6043,21 @@ namespace hpl {
 			}
 #endif
 
-			UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient);
+#if defined(HPL2_PS3)
+			if(!bPs3SameLights)
+#endif
+			{ PS3_RPROF("      solids: light upload");
+#if defined(HPL2_PS3)
+			if(pPs3Fast) UploadPs3FastLights(*pPs3Fast, selectedLights,
+				lSelectedLightCount, boxAmbient, lPs3Gobo);
+			else
+#endif
+			UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient); }
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+#if defined(HPL2_PS3)
+			if(bPs3SameLights) {}
+			else
+#endif
 			if(bUseGobo)
 			{
 				cLightSpot *pProjectionLight = static_cast<cLightSpot *>(
@@ -4177,9 +6076,14 @@ namespace hpl {
 			}
 #endif
 
+#if defined(HPL2_PS3)
+			}
+			if(gbPs3Census) Ps3CensusAdd(pObject, pMaterial, selectedLights, lSelectedLightCount);
+#endif
+			{ PS3_RPROF("      solids: matrix+vb+draw");
 			SetMatrix(pObject->GetModelMatrixPtr());
 			SetVertexBuffer(pObject->GetVertexBuffer());
-			DrawCurrent();
+			DrawCurrent(); }
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 			if(bSampleObject)
 				lDrawUs += VitaForwardElapsedUs(phaseStart);
@@ -4188,13 +6092,20 @@ namespace hpl {
 			// The base material layout reserves units zero through three. An object
 			// which needs both an independent alpha map and illumination uses one
 			// extra depth-equal pass; all other solid objects remain one draw.
-			if(pAlpha && bUseIllumination)
+			if(pAlpha && bUseIllumination
+#if defined(HPL2_PS3)
+				&& bPs3GlowDrawn == false
+#endif
+				)
 			{
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				if(bSampleObject)
 					phaseStart = sceKernelGetSystemTimeWide();
 #endif
 				RenderEmissionPass(pObject, pMaterial);
+#if defined(HPL2_PS3)
+				pPs3Last = NULL;
+#endif
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 				if(bSampleObject)
 					lEmissionUs += VitaForwardElapsedUs(phaseStart);
@@ -4202,6 +6113,9 @@ namespace hpl {
 			}
 		}
 
+#if defined(HPL2_PS3)
+		Ps3CensusEnd();
+#endif
 		END_RENDER_PASS();
 
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
@@ -4307,6 +6221,42 @@ namespace hpl {
 		}
 #endif
 
+#if defined(HPL2_PS3)
+		if(pProgram == mpLitDecalProgram && Ps3FastEffectsEnabled() &&
+			fabsf(GetSceneInverseGamma() - 1.0f) < 0.0001f &&
+			apMaterial->GetTexture(eMaterialTexture_Diffuse) != NULL &&
+			apObject->GetCoverageAmount() * afPresentationOpacity >= 0.999f)
+		{
+			int lSpot, lShadow;
+			const int lGobo = FindPs3Gobo(selectedLights, lSelectedLightCount, lSpot, lShadow);
+			cPs3FastSolid *pFast = GetPs3FastSolid(lSelectedLightCount, 0, lSpot, 3);
+			if(pFast)
+			{
+				ActivateForwardProgram(pFast->mpProgram, &pFast->mVars);
+				SetupPs3FastFog(*pFast);
+				const eVitaForwardDecalBlendBehavior blend =
+					VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
+						apMaterial->GetBlendMode());
+				// Added light fades to nothing in fog, as below.
+				if(blend == eVitaForwardDecalBlendBehavior_Add ||
+					blend == eVitaForwardDecalBlendBehavior_PremultipliedAlpha)
+					pFast->mpProgram->SetColor4f(pFast->mVars.mlFogColor,
+						cColor(0.0f, 0.0f, 0.0f, mpCurrentWorld->GetFogActive()
+							? mpCurrentWorld->GetFogColor().a : 0.0f));
+				SetTexture(0, apMaterial->GetTexture(eMaterialTexture_Diffuse));
+				SetTextureRange(NULL, 1);
+				if(lSpot == 2 || lSpot == 4) SetTexture(4, selectedLights[lGobo].mpLight->GetGoboTexture());
+				if(lShadow >= 0) SetTexture(5, mvPs3Shadows[lShadow].mpTexture);
+				SetupMaterialUv(apMaterial);
+				UploadPs3FastLights(*pFast, selectedLights, lSelectedLightCount,
+					boxAmbient, lGobo);
+				SetMatrix(apObject->GetModelMatrixPtr());
+				SetVertexBuffer(apObject->GetVertexBuffer());
+				DrawCurrent();
+				return;
+			}
+		}
+#endif
 		ActivateForwardProgram(pProgram, pVars);
 		// Desktop/Android fog the combined albedo and lighting after decals.
 		// Fogging both the forward-lit destination and source before alpha
@@ -4332,9 +6282,15 @@ namespace hpl {
 		iTexture *pDiffuse =
 			apMaterial->GetTexture(eMaterialTexture_Diffuse);
 		SetTexture(0, pDiffuse);
+#if defined(HPL2_PS3)
+		SetTexture(1, pDiffuse);
+		SetTexture(2, pDiffuse);
+		SetTexture(3, pDiffuse);
+#else
 		SetTexture(1, NULL);
 		SetTexture(2, NULL);
 		SetTexture(3, NULL);
+#endif
 		SetTextureRange(NULL, 4);
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		if(bUseShadow)
@@ -4435,15 +6391,27 @@ namespace hpl {
 			// the destination, so restore their translucent program before updating
 			// its uniforms and drawing. SetTextureRange below also clears any stale
 			// shadow/gobo bindings left by the lit path.
-			SetProgram(mpTransProgram);
 			iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
+			const float fDecalLightLevel =
+				pMaterial->GetBlendMode() == eMaterialBlendMode_Add
+					? CalculateObjectLightLevel(pObject) : 1.0f;
+#if defined(HPL2_PS3)
+			if(SetupPs3FastTranslucent(pMaterial, mpCurrentWorld->GetFogActive(),
+				fDecalLightLevel * fPresentationOpacity, pObject->GetCoverageAmount()))
+			{
+				SetTexture(0, pDiffuse);
+				SetTextureRange(NULL, 1);
+				SetMatrix(pObject->GetModelMatrixPtr());
+				SetVertexBuffer(pObject->GetVertexBuffer());
+				DrawCurrent();
+				continue;
+			}
+#endif
+			SetProgram(mpTransProgram);
 			SetTexture(0, pDiffuse);
 			SetTextureRange(NULL, 1);
 			mpTransProgram->SetFloat(mTransVars.mlHasDiffuse,
 				pDiffuse ? 1.0f : 0.0f);
-			const float fDecalLightLevel =
-				pMaterial->GetBlendMode() == eMaterialBlendMode_Add
-					? CalculateObjectLightLevel(pObject) : 1.0f;
 			mpTransProgram->SetFloat(mTransVars.mlAlpha,
 				fDecalLightLevel * fPresentationOpacity);
 			mpTransProgram->SetFloat(mTransVars.mlBlendMode,
@@ -4483,7 +6451,13 @@ namespace hpl {
 				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
 		iMaterialType *pBasicTranslucentType =
 			mpGraphics->GetMaterialType("translucent");
+#if defined(HPL2_PS3)
+		iMaterialType *pWaterType = mpGraphics->GetMaterialType("water");
+#endif
 
+#if defined(HPL2_PS3)
+		MeasurePs3Halos();
+#endif
 		SetDepthWrite(false);
 		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
 		SetAlphaMode(eMaterialAlphaMode_Solid);
@@ -4570,13 +6544,31 @@ namespace hpl {
 			// hidden. Vita has no usable non-blocking query path, so keep the glow
 			// visible and let the already-populated scene depth buffer hide it
 			// behind walls instead.
-			const bool bHaloDepthFallback = !bCanUseOcclusionQueries &&
+			bool bHaloDepthFallback = !bCanUseOcclusionQueries &&
 				pObject->GetRenderType() == eRenderableType_Billboard &&
 				pObject->UsesOcclusionQuery();
+#if defined(HPL2_PS3)
+			if(bHaloDepthFallback && m_mapPs3Halos.empty() == false)
+			{
+				std::map<iRenderable*, cPs3Halo>::iterator it = m_mapPs3Halos.find(pObject);
+				if(it != m_mapPs3Halos.end() && it->second.mlFrame == GetRenderFrameCount())
+				{
+					cBillboard *pHalo = static_cast<cBillboard*>(pObject);
+					const float fAlpha = cMath::Max(it->second.mfAlpha, 0.0f) *
+						pHalo->GetHaloScreenPart(mpCurrentFrustum);
+					if(fAlpha < 0.01f) continue;
+					pHalo->SetHaloAlpha(fAlpha);
+					bHaloDepthFallback = false;
+				}
+			}
+#endif
 			if(bHaloDepthFallback)
 			{
 				static_cast<cBillboard*>(pObject)->SetHaloAlpha(1.0f);
 			}
+#if defined(HPL2_PS3)
+			else if(pObject->GetRenderType() == eRenderableType_Billboard && pObject->UsesOcclusionQuery()) {}
+#endif
 			else if(!pObject->RetrieveOcculsionQuery(this))
 			{
 				continue;
@@ -4613,6 +6605,10 @@ namespace hpl {
 			// buffer; Vita's direct forward path has no such input. Bind neutral white
 			// so these glass shells disappear instead of becoming purple geometry,
 			// while their separate solid detail submeshes remain visible.
+#if defined(HPL2_PS3)
+			if(pMaterial->GetType() == pWaterType && fPresentationCoverage > 0.999f &&
+				DrawPs3Water(pObject, pMaterial)) continue;
+#endif
 			const bool bNeutralMulRefraction = bAuthoredRefraction &&
 				pMaterial->GetBlendMode() == eMaterialBlendMode_Mul;
 			// White multiplied into the destination is an exact no-op. Avoid the
@@ -4627,9 +6623,26 @@ namespace hpl {
 				? mpTransAddProgram : mpTransProgram;
 			cTransProgramVars& transVars = bUseAddProgram
 				? mTransAddVars : mTransVars;
-			SetProgram(pTransProgram);
 			iTexture *pDiffuse =
 				pMaterial->GetTexture(eMaterialTexture_Diffuse);
+#if defined(HPL2_PS3)
+			static const bool bSoftOn = PS3ConfigNumber("nosoft.cfg", 1) == 0;
+			const bool bSoft = bSoftOn && mlPs3DepthFrame == GetRenderFrameCount() &&
+				pMaterial->GetDepthTest() &&
+				pObject->GetRenderType() == eRenderableType_ParticleEmitter;
+			if(SetupPs3FastTranslucent(pMaterial, mpCurrentWorld->GetFogActive() &&
+				pMaterial->GetAffectedByFog(), fPresentationOpacity,
+				fPresentationCoverage, bSoft))
+			{
+				SetTexture(0, pDiffuse);
+				SetTextureRange(NULL, bSoft ? 2 : 1);
+				SetMatrix(GetTranslucentObjectMatrix(pObject));
+				SetVertexBuffer(pObject->GetVertexBuffer());
+				DrawCurrent();
+				continue;
+			}
+#endif
+			SetProgram(pTransProgram);
 			SetTexture(0, pDiffuse);
 			SetTextureRange(NULL, 1);
 			pTransProgram->SetFloat(transVars.mlFogEnabled,

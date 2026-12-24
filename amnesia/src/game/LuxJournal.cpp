@@ -327,7 +327,7 @@ cLuxJournal::cLuxJournal() : iLuxUpdateable("LuxJournal")
 	//Load Data
 	mpWhiteGfx = mpGui->CreateGfxFilledRect(cColor(1,1), eGuiMaterial_Alpha);
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The original Journal backdrop shares Inventory's rectangle-sampler
 	// effect. Keep a sharp 2D capture so Journal remains available on Vita.
 	mpEffectProgram = NULL;
@@ -343,7 +343,7 @@ cLuxJournal::cLuxJournal() : iLuxUpdateable("LuxJournal")
 	mpScreenGfx = NULL;
 	mpScreenBgTexture = NULL;
 	mpScreenBgGfx = NULL;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 
@@ -418,7 +418,7 @@ void cLuxJournal::Reset()
 
 	mbForceInstantExit = false;
 	mbOpenedFromInventory = false;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 
@@ -603,7 +603,7 @@ void cLuxJournal::OnEnterContainer(const tString& asOldContainer)
 
 void cLuxJournal::OnLeaveContainer(const tString& asNewContainer)
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 	///////////////////////////
@@ -634,12 +634,12 @@ void cLuxJournal::OnLeaveContainer(const tString& asNewContainer)
 
 void cLuxJournal::OnDraw(float afFrameTime)
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	CapturePendingBackground();
 #endif
 	////////////////////////
 	//Draw background
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The copied display alpha is not defined for the journal backdrop. Keep a
 	// complete opaque repaint behind the journal so its UI cannot leave trails.
 	mpGuiSet->DrawGfx(mpWhiteGfx,
@@ -1330,7 +1330,7 @@ void cLuxJournal::SetStateBackgroundGfx(const tString& asFile)
 	
 	if(asFile != "")
 	{
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		mpStateBackgroundGfx = mpGui->CreateGfxTexture(asFile,eGuiMaterial_Alpha, eTextureType_2D);
 #else
 		mpStateBackgroundGfx = mpGui->CreateGfxTexture(asFile,eGuiMaterial_Alpha, eTextureType_Rect);
@@ -2058,7 +2058,7 @@ void cLuxJournal::CreateOpenNoteGui()
 
 void cLuxJournal::CreateBackground()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = true;
 #else
 	CreateScreenTextures();
@@ -2068,14 +2068,14 @@ void cLuxJournal::CreateBackground()
 
 void cLuxJournal::OnPostBufferSwap()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	CapturePendingBackground();
 #endif
 }
 
 void cLuxJournal::CapturePendingBackground()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	if(!mbBackgroundCapturePending || !mbActive) return;
 	mbBackgroundCapturePending = false;
 	CreateScreenTextures();
@@ -2091,7 +2091,7 @@ void cLuxJournal::CreateScreenTextures()
 	cVector3l vTexSize = pLowGfx->GetScreenSizeInt();
 	vTexSize.z = 0;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mpScreenBgTexture = NULL;
 	mpScreenGfx = NULL;
 	mpScreenBgGfx = NULL;
@@ -2126,7 +2126,7 @@ void cLuxJournal::RenderBackgroundImage()
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	if(mpScreenTexture &&
 		!pLowGfx->CopyPresentedFrameBufferToTexture(mpScreenTexture, 0,
 			pLowGfx->GetScreenSizeInt(), 0))

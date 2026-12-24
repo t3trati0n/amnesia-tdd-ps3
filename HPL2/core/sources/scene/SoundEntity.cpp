@@ -273,6 +273,9 @@ namespace hpl {
 			{
 				PlaySound(eSoundEntityType_Start,false);
 				mbStarted = false;
+#if defined(HPL2_PS3)
+				if(msPS3StartSound != "") return; // UpdateLogic goes on
+#endif
 			}
 		}
 		
@@ -295,6 +298,9 @@ namespace hpl {
 
 		mbStopped = true;
 		mbOutOfRange = false;
+#if defined(HPL2_PS3)
+		msPS3StartSound = "";
+#endif
 		
 		if(mvSoundEntries[eSoundEntityType_Main]==NULL) return;
 
@@ -407,6 +413,18 @@ namespace hpl {
 			mfSleepCount -= afTimeStep;
 			return;
 		}
+
+#if defined(HPL2_PS3)
+		if(msPS3StartSound != "")
+		{
+			if(mbStopped) msPS3StartSound = "";
+			else
+			{
+				PlaySound(eSoundEntityType_Start, false);
+				if(msPS3StartSound != "") return;
+			}
+		}
+#endif
 
 		//////////////////////////////////////////////
 		//If out of range check if it is inside range.
@@ -605,10 +623,52 @@ namespace hpl {
 
 	bool cSoundEntity::PlaySound(eSoundEntityType aType,bool abLoop)
 	{
+#if defined(HPL2_PS3)
+		tString sSoundName;
+		if(aType == eSoundEntityType_Main && msPS3PendingSound != "")
+			sSoundName = msPS3PendingSound;
+		else if(aType == eSoundEntityType_Start && msPS3StartSound != "")
+			sSoundName = msPS3StartSound;
+		else if(aType == eSoundEntityType_Stop && msPS3StopSound != "")
+			sSoundName = msPS3StopSound;
+		else
+			sSoundName = mpData->GetRandomSoundName(aType,true);
+#else
 		tString sSoundName = mpData->GetRandomSoundName(aType,true); //TODO: Add a var instead of null!
+#endif
 		if(sSoundName == "") return false;
 		const bool bStream =
 			mpData->ShouldStreamSound(aType, sSoundName, abLoop);
+#if defined(HPL2_PS3)
+		// Main sounds start once the file cache has read their bytes on its
+		// worker thread, so the game thread never waits on the HDD. Update()
+		// retries after the sleep. The stop sound is read while the main one plays.
+		msPS3PendingSound = "";
+		if(aType == eSoundEntityType_Main &&
+			!mpData->PS3SoundReadyToPlay(sSoundName, bStream))
+		{
+			msPS3PendingSound = sSoundName;
+			mfSleepCount = 0.02f;
+			return false;
+		}
+		msPS3StartSound = "";
+		if(aType == eSoundEntityType_Start &&
+			!mpData->PS3SoundReadyToPlay(sSoundName, bStream))
+		{
+			msPS3StartSound = sSoundName;
+			mfSleepCount = 0.02f;
+			return false;
+		}
+		if(aType == eSoundEntityType_Stop) msPS3StopSound = "";
+		else if(aType == eSoundEntityType_Main && abLoop && msPS3StopSound == "" &&
+			mbSkipStartEnd == false && mpData->HasSound(eSoundEntityType_Stop))
+		{
+			msPS3StopSound = mpData->GetRandomSoundName(eSoundEntityType_Stop, true);
+			if(msPS3StopSound != "" && !mpData->ShouldStreamSound(
+				eSoundEntityType_Stop, msPS3StopSound, false))
+				mpData->PS3SoundReadyToPlay(msPS3StopSound, false);
+		}
+#endif
 
 		bool bNotEnoughChannels = false;
 

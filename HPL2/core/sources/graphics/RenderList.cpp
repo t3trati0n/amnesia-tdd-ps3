@@ -24,7 +24,7 @@
 #include "graphics/MaterialType.h"
 #include "graphics/Renderer.h"
 #include "graphics/SubMesh.h"
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 #include "graphics/VitaRenderListSortPolicy.h"
 #endif
 
@@ -50,7 +50,7 @@ namespace hpl {
 	{
 		mfFrameTime =0;
 		mpFrustum = NULL;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		mbVitaDiffuseSortCacheValid = false;
 #endif
 	}
@@ -136,7 +136,7 @@ namespace hpl {
 			vIntersectionPos = cMath::MatrixMul(mpFrustum->GetViewMatrix(), vIntersectionPos);
 			apObject->SetViewSpaceZ(vIntersectionPos.z);
 		}
-#if !defined(HPL2_VITA)
+#if !defined(HPL2_VITA) && !defined(HPL2_FORWARD_RENDERER)
 		else
 		{
 			cVector3f vCameraPos = cMath::MatrixMul(mpFrustum->GetViewMatrix(), apObject->GetBoundingVolume()->GetWorldCenter());
@@ -191,7 +191,7 @@ namespace hpl {
 			else
 			{
 				mvSolidObjects.push_back(apObject);
-#if !defined(HPL2_VITA)
+#if !defined(HPL2_VITA) && !defined(HPL2_FORWARD_RENDERER)
 				if(pMaterial->GetTexture(eMaterialTexture_Illumination) && apObject->GetIlluminationAmount()>0)
 				{
 					mvIllumObjects.push_back(apObject);
@@ -465,7 +465,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	bool cRenderList::cVitaDiffuseSortKey::operator==(
 		const cVitaDiffuseSortKey& aOther) const
 	{
@@ -539,7 +539,7 @@ namespace hpl {
 	
 	void cRenderList::CompileArray(eRenderListType aType)
 	{
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		if(aType == eRenderListType_Diffuse)
 		{
 			CompileVitaDiffuseArray();

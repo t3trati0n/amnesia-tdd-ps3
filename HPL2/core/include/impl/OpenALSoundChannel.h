@@ -70,14 +70,14 @@ namespace hpl {
 		void SetFilterGainHF(float afGainHF);
 	
 	private:
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		void FlushVitaPendingState();
 #endif
 
 		int mlChannel;
 		int mlDefaultFreq;
 
-#ifdef HPL2_VITA
+#if defined(HPL2_VITA) || defined(HPL2_PS3)
 		// OALWrapper serializes source state with the streaming decoder.  Keep
 		// track of state that has actually been submitted so the Vita backend
 		// does not wait on that mutex for no-op updates every engine tick.
@@ -89,6 +89,11 @@ namespace hpl {
 		bool mbVitaPausedApplied;
 		bool mbVitaLoopingApplied;
 		int mlVitaPriorityValue;
+#endif
+#if defined(HPL2_PS3)
+		void PS3StopSource();
+		double mfPS3SeekTo;       // waiting seek, or -1
+		double mfPS3ElapsedTime;  // last known
 #endif
 
 		float mfPosition[3];

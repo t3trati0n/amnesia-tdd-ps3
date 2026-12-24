@@ -152,7 +152,7 @@ cLuxInventory::cLuxInventory() : iLuxUpdateable("LuxInventory")
 
 	mpWhiteGfx = mpGui->CreateGfxFilledRect(cColor(1,1), eGuiMaterial_Alpha);
  
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The original effect samples a rectangle render target. Keep a sharp 2D
 	// gameplay capture on Vita so inventory remains usable without that API.
 	mpEffectProgram = NULL;
@@ -169,7 +169,7 @@ cLuxInventory::cLuxInventory() : iLuxUpdateable("LuxInventory")
 	mpScreenGfx = NULL;
 	mpScreenBgTexture = NULL;
 	mpScreenBgGfx = NULL;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 
@@ -648,7 +648,7 @@ void cLuxInventory::Reset()
 
 	mbExitToJournal = false;
 	mbEnterFromJournal = false;
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 
@@ -871,7 +871,7 @@ void cLuxInventory::OnEnterContainer(const tString& asOldContainer)
 
 void cLuxInventory::OnLeaveContainer(const tString& asNewContainer)
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mbBackgroundCapturePending = false;
 #endif
 	///////////////////////////
@@ -910,14 +910,14 @@ static int StatusToIndex(float afX)
 
 void cLuxInventory::OnDraw(float afFrameTime)
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Usually completed by OnPostBufferSwap. This fallback covers a fixed-update
 	// iteration in which no rendered frame was pending for presentation.
 	CapturePendingBackground();
 #endif
 	////////////////////////
 	//Draw background
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The display buffer's alpha is not a reliable part of a Vita screenshot.
 	// Repaint an opaque backdrop every frame so focus arrows and item effects
 	// cannot accumulate when the inventory viewport has no world to clear it.
@@ -1595,7 +1595,7 @@ bool cLuxInventory::CheckSpecialCombineAction(cLuxInventory_Item *apItemA, cLuxI
 
 void cLuxInventory::CreateBackground()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Texture creation is illegal while the previous logical GXM frame is active.
 	// Capture the completed display surface at the first between-frame callback.
 	mbBackgroundCapturePending = true;
@@ -1607,14 +1607,14 @@ void cLuxInventory::CreateBackground()
 
 void cLuxInventory::OnPostBufferSwap()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	CapturePendingBackground();
 #endif
 }
 
 void cLuxInventory::CapturePendingBackground()
 {
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	if(!mbBackgroundCapturePending || !mbActive) return;
 	mbBackgroundCapturePending = false;
 	CreateScreenTextures();
@@ -1630,7 +1630,7 @@ void cLuxInventory::CreateScreenTextures()
 	cVector3l vTexSize = pLowGfx->GetScreenSizeInt();
 	vTexSize.z = 0;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	mpScreenBgTexture = NULL;
 	mpScreenGfx = NULL;
 	mpScreenBgGfx = NULL;
@@ -1665,7 +1665,7 @@ void cLuxInventory::RenderBackgroundImage()
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The just-presented world already is the requested last-frame backdrop. Copy
 	// it between frames without reopening a scene or rerendering the world/HUD.
 	if(mpScreenTexture &&
@@ -2164,7 +2164,7 @@ bool cLuxInventory::OilOnDraw(iWidget* apWidget, const cGuiMessageData& aData)
 	const cVector2f& vFullOilSize = apWidget->GetSize();
 	float fRemainingOilHeight = cMath::Clamp(gpBase->mpPlayer->GetLampOil(), 0.0f, 100.0f)*0.01f * vFullOilSize.y;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// The desktop effect moves two oversized liquid quads below GUI clip planes.
 	// Vita's fixed-function clip distances are not reliable for these queued GUI
 	// draws, which lets the quads wander outside the can. Draw a bottom-anchored
@@ -2266,7 +2266,7 @@ bool cLuxInventory::OilOnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 	// Update a var used to move oil
 	mfOilMovementT += aData.mfVal;
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	// Keep every bubble inside the visible fill. Each bubble wraps as soon as it
 	// reaches the surface so low oil levels do not leave stale bubbles elsewhere.
 	const cVector3f& vOilPos = apWidget->GetGlobalPosition();

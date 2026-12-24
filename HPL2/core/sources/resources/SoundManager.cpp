@@ -18,6 +18,9 @@
  */
 
 #include "resources/SoundManager.h"
+#if defined(HPL2_PS3)
+#include "impl/RSXDevice.h"
+#endif
 #include "system/String.h"
 #include "system/LowLevelSystem.h"
 #include "resources/Resources.h"
@@ -25,6 +28,9 @@
 #include "sound/SoundData.h"
 #include "sound/LowLevelSound.h"
 #include "resources/FileSearcher.h"
+#if defined(HPL2_PS3)
+#include "impl/OpenALPS3FileCache.h"
+#endif
 
 namespace hpl {
 
@@ -38,6 +44,9 @@ namespace hpl {
 		: iResourceManager(apResources->GetFileSearcher(), apResources->GetLowLevel(),
 							apResources->GetLowLevelSystem())
 	{
+#if defined(HPL2_PS3)
+		mbPS3Background = false;
+#endif
 		mpSound = apSound;
 		mpResources = apResources;
 
@@ -60,6 +69,10 @@ namespace hpl {
 
 	iSoundData* cSoundManager::CreateSoundData(const tString& asName, bool abStream,bool abLoopStream)
 	{
+#if defined(HPL2_PS3)
+		cPS3ProfScope oProf(abStream ? "  sound: open stream" : "  sound: load sample");
+		cPS3SpikeNote oNote("sound ", asName);
+#endif
 		tWString sPath;
 		iSoundData* pSound=NULL;
 
@@ -200,6 +213,52 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_PS3)
+	bool cSoundManager::PS3SoundReadyToPlay(const tString& asName, bool abStream)
+	{
+		tWString sPath;
+		if(!ResolveSoundPath(asName, sPath)) return true; // normal path reports it
+		if(abStream) return PS3SoundStreamRequest(cString::To8Char(sPath));
+		if(GetResource(sPath) != NULL) return true;
+		std::list<cPS3Sample>::iterator it = mlstPS3Samples.begin();
+		for(; it != mlstPS3Samples.end(); ++it) if(it->msPath == sPath) break;
+		if(it == mlstPS3Samples.end())
+		{
+			cPS3Sample sample;
+			sample.msName = asName;
+			sample.msPath = sPath;
+			mlstPS3Samples.push_back(sample);
+		}
+		return PS3SoundSampleRequest(cString::To8Char(sPath));
+	}
+
+	void cSoundManager::PS3FinishPreload()
+	{
+		const unsigned long long lStart = PS3ProfNow();
+		const size_t lNum = mlstPS3Samples.size();
+		PS3SoundWorkerDrain();
+		PS3CollectSamples();
+		Log("[ps3 sound] waited %u ms for %u sounds\n",
+			(unsigned)((PS3ProfNow() - lStart) / 1000), (unsigned)lNum);
+	}
+
+	void cSoundManager::PS3CollectSamples()
+	{
+		std::list<cPS3Sample>::iterator it = mlstPS3Samples.begin();
+		while(it != mlstPS3Samples.end())
+		{
+			if(GetResource(it->msPath) == NULL)
+			{
+				if(!PS3SoundSampleRequest(cString::To8Char(it->msPath))) { ++it; continue; }
+				CreateSoundData(it->msName, false);
+			}
+			it = mlstPS3Samples.erase(it);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+#endif
 	void cSoundManager::FindStreamPath(const tString &asName, tWString &asFilePath)
 	{
 		ResolveSoundPath(asName, asFilePath);

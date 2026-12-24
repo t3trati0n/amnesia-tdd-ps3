@@ -118,8 +118,21 @@ namespace hpl {
 			
 			iVertexBuffer *pVtxBuffer = mpMesh->GetSubMesh(i)->GetVertexBuffer();
 			
+#if defined(HPL2_PS3)
+			// The vertices may only be in video memory: work the bounds out once.
+			if(pSubMesh->mbHasPs3Bounds)
+			{
+				pSub->mBoundingVolume.SetLocalMinMax(pSubMesh->mvPs3BoundsMin, pSubMesh->mvPs3BoundsMax);
+				continue;
+			}
+#endif
 			pSub->mBoundingVolume.AddArrayPoints(pVtxBuffer->GetFloatArray(eVertexBufferElement_Position), pVtxBuffer->GetVertexNum());
 			pSub->mBoundingVolume.CreateFromPoints(pVtxBuffer->GetElementNum(eVertexBufferElement_Position));
+#if defined(HPL2_PS3)
+			pSubMesh->mvPs3BoundsMin = pSub->mBoundingVolume.GetLocalMin();
+			pSubMesh->mvPs3BoundsMax = pSub->mBoundingVolume.GetLocalMax();
+			pSubMesh->mbHasPs3Bounds = true;
+#endif
 		}
 				
 		////////////////////////////////////////////////

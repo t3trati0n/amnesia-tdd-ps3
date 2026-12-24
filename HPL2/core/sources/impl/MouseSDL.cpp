@@ -23,6 +23,9 @@
 
 #include "graphics/LowLevelGraphics.h"
 #include "impl/LowLevelInputSDL.h"
+#if defined(HPL2_PS3)
+#include "impl/PS3NativeInput.h"
+#endif
 #include "math/Math.h"
 
 #include "system/LowLevelSystem.h"
@@ -163,7 +166,11 @@ namespace hpl {
 		else					mvMButtonArray[eMouseButton_WheelUp] = false;
 		
 		int lX,lY; 
+#if defined(HPL2_PS3)
+		PS3InputTakeRelative(lX, lY);
+#else
 		SDL_GetRelativeMouseState(&lX, &lY);
+#endif
 		mvMouseRelPos = cVector2l(lX,lY);
 
 		

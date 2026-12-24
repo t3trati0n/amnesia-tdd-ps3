@@ -94,7 +94,7 @@ namespace hpl {
 
 		///////////////////////////////
 		//Data init
-		#if defined(HPL2_VITA)
+		#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 		// Preserve the authored ramp as a compact mode rather than allocating the
 		// legacy 1D texture that native GXM never samples.
 		mpFalloffMap = NULL;
@@ -441,7 +441,7 @@ namespace hpl {
 		
 	}
 
-#if defined(HPL2_VITA)
+#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 	void iLight::SetVitaFalloffMapName(const tString& asMapName)
 	{
 		mVitaFalloffMode = VitaForwardClassifyFalloffMap(asMapName.c_str());
@@ -543,7 +543,7 @@ namespace hpl {
 					mDiffuseColor.a = cString::ToFloat(pMainElem->Attribute("Specular"),mDiffuseColor.a);
 					
 					tString sFalloffImage = cString::ToString(pMainElem->Attribute("FalloffImage"),"");
-					#if defined(HPL2_VITA)
+					#if defined(HPL2_VITA) || defined(HPL2_FORWARD_RENDERER)
 					SetVitaFalloffMapName(sFalloffImage);
 					#else
 					iTexture *pTexture = mpTextureManager->Create1D(sFalloffImage,false);
