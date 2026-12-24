@@ -65,3 +65,7 @@ been built or tested with these changes. Their guide is in
 
 GNU General Public License version 3, see [LICENSE](LICENSE). Third-party
 parts keep their own licenses. The license does not cover the game's assets.
+
+## Disclaimer
+
+This project made use of AI(as do most porting endeavors)
